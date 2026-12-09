@@ -131,6 +131,7 @@ export function demoSnapshot(node, index = 0) {
         txRate: Math.max(0, scaled(seed + 7, 29, t, 1.1e7, 1.1e7, 0, 2.4e10)),
       },
     ],
+    connectx: node.type === 'dgx-spark' ? demoConnectx(seed, t, gpuUtil, index) : [],
     containers: [
       {
         id: 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90',
@@ -230,4 +231,52 @@ export function demoSnapshot(node, index = 0) {
       },
     ],
   };
+}
+
+/*
+ * A Spark's ConnectX-7 as it looks with one QSFP cable to a peer: each physical
+ * port appears as two RoCE devices on separate PCIe domains, the cabled pair
+ * ACTIVE at 200 Gb/s and the other pair DOWN. Tensor-parallel traffic (RDMA)
+ * tracks GPU load; a trickle of IP rides alongside it.
+ */
+function demoConnectx(seed, t, gpuUtil, index) {
+  /* Nodes are cabled in pairs (0-1, 2-3, ...): each rail's neighbour table
+   * holds its partner's MAC, the same as a real point-to-point cable. */
+  const mac = (i, k) => `02:00:00:00:${String(i).padStart(2, '0')}:${k}`;
+  const peering = (k, subnet) => ({
+    mac: mac(index, k),
+    addresses: [`10.0.${subnet}.${11 + index}/24`],
+    neighbors: [mac(index ^ 1, k)],
+  });
+  const rail = (name, pci, netdev, k) => {
+    const busy = gpuUtil > 12;
+    const rdmaTx = busy ? scaled(seed + k, 9, t, 6.5e9, 5e9, 0, 2.4e10) : 0;
+    const rdmaRx = busy ? rdmaTx * scaled(seed + k + 0.4, 13, t, 0.95, 0.1, 0.6, 1.2) : 0;
+    const ipRx = Math.max(0, scaled(seed + k + 0.8, 21, t, 2e5, 2e5, 0, 1e9));
+    const ipTx = ipRx * 0.4;
+    const rxRate = rdmaRx + ipRx;
+    const txRate = rdmaTx + ipTx;
+    return {
+      id: `${name}/1`, device: name, port: 1, state: 'ACTIVE', rateGbps: 200, linkLayer: 'Ethernet',
+      pciAddress: pci, netdev, ...peering(k, k - 10),
+      rdmaRxBytes: 0, rdmaTxBytes: 0, ipRxBytes: 0, ipTxBytes: 0, cnpHandled: 0, retransmitEvents: 0,
+      rdmaRxRate: rdmaRx, rdmaTxRate: rdmaTx, ipRxRate: ipRx, ipTxRate: ipTx, rxRate, txRate,
+      utilization: clamp((Math.max(rxRate, txRate) / 25e9) * 100, 0, 100),
+      cnpRate: rdmaTx > 1.5e10 ? 3 : 0,
+      retransmitRate: 0,
+    };
+  };
+  const down = (name, pci, netdev) => ({
+    id: `${name}/1`, device: name, port: 1, state: 'DOWN', rateGbps: null, linkLayer: 'Ethernet',
+    pciAddress: pci, netdev, mac: null, addresses: [], neighbors: [],
+    rdmaRxBytes: 0, rdmaTxBytes: 0, ipRxBytes: 0, ipTxBytes: 0, cnpHandled: 0, retransmitEvents: 0,
+    rdmaRxRate: 0, rdmaTxRate: 0, ipRxRate: 0, ipTxRate: 0, rxRate: 0, txRate: 0,
+    utilization: null, cnpRate: 0, retransmitRate: 0,
+  });
+  return [
+    rail('rocep1s0f1', '0000:01:00.1', 'enp1s0f1np1', 11),
+    rail('roceP2p1s0f1', '0002:01:00.1', 'enP2p1s0f1np1', 12),
+    down('rocep1s0f0', '0000:01:00.0', 'enp1s0f0np0'),
+    down('roceP2p1s0f0', '0002:01:00.0', 'enP2p1s0f0np0'),
+  ];
 }

@@ -16,6 +16,8 @@ export const SERIES = [
   'memoryPercent',
   'networkRx',
   'networkTx',
+  'connectxRx',
+  'connectxTx',
   'llmDecodeRate',
   'llmPrefillRate',
 ];
@@ -64,6 +66,7 @@ export class NodeHistory {
     const gpu = snapshot.gpus?.[0] ?? {};
     const network = snapshot.network ?? [];
     const llm = snapshot.llm ?? [];
+    const connectx = snapshot.connectx ?? [];
 
     const sum = (items, key) => items.reduce((acc, item) => acc + (item[key] ?? 0), 0);
 
@@ -76,6 +79,8 @@ export class NodeHistory {
     this.#series.get('memoryPercent').push(snapshot.memory?.percent ?? 0);
     this.#series.get('networkRx').push(sum(network, 'rxRate'));
     this.#series.get('networkTx').push(sum(network, 'txRate'));
+    this.#series.get('connectxRx').push(sum(connectx, 'rxRate'));
+    this.#series.get('connectxTx').push(sum(connectx, 'txRate'));
     this.#series.get('llmDecodeRate').push(sum(llm, 'decodeRate'));
     this.#series.get('llmPrefillRate').push(sum(llm, 'prefillRate'));
   }
