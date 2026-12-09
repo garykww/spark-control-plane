@@ -1,6 +1,7 @@
 import type { History, NodeSnapshot } from '../lib/types';
 import {
   bytes,
+  bitsPerSecond,
   bytesPerSecond,
   capacityBand,
   celsius,
@@ -29,6 +30,9 @@ export function NodeCard({ node, history, onOpen }: Props) {
   const decodeRate = activeLlm.reduce((sum, l) => sum + l.decodeRate, 0);
   const netRx = node.network.reduce((sum, i) => sum + i.rxRate, 0);
   const netTx = node.network.reduce((sum, i) => sum + i.txRate, 0);
+  /* Traffic across the live ConnectX rails, taking each rail's busier direction. */
+  const rails = (node.connectx ?? []).filter((p) => p.state === 'ACTIVE');
+  const railRate = rails.reduce((sum, p) => sum + Math.max(p.rxRate, p.txRate), 0);
 
   if (!node.online) {
     return (
@@ -110,10 +114,11 @@ export function NodeCard({ node, history, onOpen }: Props) {
           </div>
         )}
 
-        <footer className="mt-3 grid grid-cols-4 gap-2 border-t border-hairline pt-3 text-[11px]">
+        <footer className={`mt-3 grid ${rails.length ? 'grid-cols-5' : 'grid-cols-4'} gap-2 border-t border-hairline pt-3 text-[11px]`}>
           <Figure label="Temp" value={celsius(gpu?.temperature)} status={temperatureBand(gpu?.temperature)} />
           <Figure label="Power" value={watts(gpu?.powerDraw)} />
           <Figure label="Net" value={bytesPerSecond(netRx + netTx)} />
+          {rails.length > 0 && <Figure label="ConnectX" value={bitsPerSecond(railRate)} />}
           <Figure
             label="Tokens"
             value={activeLlm.length ? `${tokensPerSecond(decodeRate)}/s` : '—'}

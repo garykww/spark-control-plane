@@ -91,6 +91,70 @@ export interface Interface {
   txRate: number;
 }
 
+/*
+ * One RDMA port (a ConnectX-7 on a Spark). RDMA and IP counters are disjoint:
+ * NCCL over RoCE never reaches /proc/net/dev, so the rdma* figures are traffic
+ * the network panel cannot see. Rates are bytes/s; rx/txRate are the sums.
+ */
+export interface ConnectxPort {
+  id: string;
+  device: string;
+  port: number;
+  /* ACTIVE, DOWN, INIT, ... */
+  state: string;
+  /* Negotiated link rate; null when the port is not ACTIVE. */
+  rateGbps: number | null;
+  linkLayer: string | null;
+  pciAddress: string | null;
+  netdev: string | null;
+  /* Used to pair rails across nodes: the far end's MAC appears in neighbors. */
+  mac: string | null;
+  addresses: string[];
+  neighbors: string[];
+  rdmaRxRate: number;
+  rdmaTxRate: number;
+  ipRxRate: number;
+  ipTxRate: number;
+  rxRate: number;
+  txRate: number;
+  /* Busier direction against the link rate, 0-100; null when down. */
+  utilization: number | null;
+  /* Congestion notifications handled, and sequence errors / ack timeouts, per second. */
+  cnpRate: number;
+  retransmitRate: number;
+}
+
+export interface LinkEnd {
+  device: string;
+  netdev: string | null;
+  address: string | null;
+}
+
+/* A cable (one or more rails) between two monitored nodes. Rates are bytes/s
+ * and read from a's side: abRate is what a sends to b. */
+export interface NodeLink {
+  id: string;
+  a: { nodeId: string; name: string };
+  b: { nodeId: string; name: string };
+  rails: {
+    a: LinkEnd;
+    b: LinkEnd;
+    /* 'mac' is exact; 'subnet' is the fallback when the neighbour entry expired. */
+    matchedBy: 'mac' | 'subnet';
+    rateGbps: number | null;
+    abRate: number;
+    baRate: number;
+    rdmaRate: number;
+    utilization: number | null;
+  }[];
+  rateGbps: number | null;
+  abRate: number;
+  baRate: number;
+  rdmaRate: number;
+  /* The busiest rail's utilisation. */
+  utilization: number | null;
+}
+
 export interface ThermalZone {
   label: string;
   celsius: number;
@@ -391,6 +455,8 @@ export interface NodeSnapshot {
   thermal: ThermalZone[];
   storage: Mount[];
   network: Interface[];
+  /* Empty on hosts without RDMA devices. Optional for snapshots from an older server. */
+  connectx?: ConnectxPort[];
   llm: LlmStatus[];
 }
 
@@ -399,6 +465,8 @@ export interface Snapshot {
   demoMode: boolean;
   pollIntervalMs: number;
   nodes: NodeSnapshot[];
+  /* Optional for snapshots from an older server. */
+  links?: NodeLink[];
 }
 
 export interface History {
@@ -411,6 +479,8 @@ export interface History {
   memoryPercent: number[];
   networkRx: number[];
   networkTx: number[];
+  connectxRx: number[];
+  connectxTx: number[];
   llmDecodeRate: number[];
   llmPrefillRate: number[];
 }
