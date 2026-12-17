@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { config } from '../config.js';
+import { config, paths } from '../config.js';
+import { ensureKnownHostsFile } from '../known-hosts.js';
 import { exec } from './local.js';
 
 /*
@@ -40,11 +41,26 @@ const controlDir = pickControlDir();
 const socketFor = (nodeId) =>
   path.join(controlDir, `${crypto.createHash('sha256').update(nodeId).digest('hex').slice(0, 8)}.sock`);
 
+/*
+ * Host keys are never accepted on first use. Trust is an explicit write to
+ * config/known_hosts; an unknown host fails until that line exists. The system
+ * known_hosts file is not consulted, so it cannot trust a host this file does not.
+ */
 const BASE_OPTIONS = [
   '-o', 'BatchMode=yes',
-  '-o', 'StrictHostKeyChecking=accept-new',
+  '-o', 'StrictHostKeyChecking=yes',
+  '-o', 'GlobalKnownHostsFile=/dev/null',
   '-o', 'LogLevel=ERROR',
 ];
+
+function knownHostsFileOption() {
+  ensureKnownHostsFile();
+  const file = paths.knownHosts;
+  const value = /^[A-Za-z0-9_./:+-]+$/.test(file)
+    ? file
+    : `"${file.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
+  return ['-o', `UserKnownHostsFile=${value}`];
+}
 
 /* Multiplexing is a performance optimisation, not a requirement: if no short
  * enough socket directory exists, fall back to a fresh connection per poll. */
@@ -58,6 +74,7 @@ export function createSshRunner(node, password) {
   const port = node.sshPort || 22;
   const options = [
     ...BASE_OPTIONS,
+    ...knownHostsFileOption(),
     ...MULTIPLEX_OPTIONS,
     '-o', `ConnectTimeout=${config.sshConnectTimeoutSec}`,
     '-p', String(port),

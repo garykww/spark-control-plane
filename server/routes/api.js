@@ -3,6 +3,7 @@ import { config } from '../config.js';
 import { registry, normaliseNode, ValidationError } from '../registry.js';
 import { monitor } from '../monitor.js';
 import { createSshRunner } from '../exec/ssh.js';
+import { trustHostKey } from '../known-hosts.js';
 import { createLocalRunner } from '../exec/local.js';
 import { getPassword } from '../secrets.js';
 import { listVault, setSecret, clearSecret } from '../vault.js';
@@ -150,6 +151,17 @@ api.post('/nodes/test', route(async (req, res) => {
   }
 
   res.json(result);
+}));
+
+/*
+ * Records one SSH host key. Connections use StrictHostKeyChecking=yes against
+ * config/known_hosts, so a host stays untrusted until this line is written.
+ * A failed connection test does not call this.
+ */
+api.post('/nodes/trust-host', route(async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  trustHostKey(body.host, body.port, body.keyLine);
+  res.json({ ok: true });
 }));
 
 api.post('/nodes/:id/power', route(async (req, res) => {
