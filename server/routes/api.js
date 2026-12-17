@@ -25,8 +25,8 @@ import { DGX_SPARK_SPEC } from '../collectors/specs.js';
 
 export const api = express.Router();
 
-/* Runs before every route. GET /health stays open for the Docker healthcheck.
- * A missing or wrong token is 401 and next() is not called. */
+/* Runs before every route. GET and HEAD /health stay open for the Docker
+ * healthcheck. A missing or wrong token is 401 and next() is not called. */
 api.use((req, res, next) => enforceApiAuth(req, res, next, config.apiToken));
 
 /* Wraps an async handler so a rejected promise reaches the error middleware. */

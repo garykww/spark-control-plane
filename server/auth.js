@@ -31,7 +31,7 @@ export function listenRefusal(bindHost, apiToken) {
 }
 
 function isOpenHealth(method, path) {
-  if (method !== 'GET') return false;
+  if (method !== 'GET' && method !== 'HEAD') return false;
   const pathname = String(path ?? '').split('?')[0];
   return pathname === '/health' || pathname === '/api/health';
 }
@@ -43,8 +43,8 @@ function bearerToken(authorization) {
   return match ? match[1] : '';
 }
 
-/* True when the request may run. GET /health is always open. With no token
- * configured, every request is open. Otherwise the bearer token must match. */
+/* True when the request may run. GET and HEAD /health are always open. With no
+ * token configured, every request is open. Otherwise the bearer token must match. */
 export function apiRequestAllowed({ method, path, authorization, apiToken }) {
   if (isOpenHealth(method, path)) return true;
   if (!tokenConfigured(apiToken)) return true;

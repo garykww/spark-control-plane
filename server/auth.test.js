@@ -100,12 +100,17 @@ test('API routes stay open when no token is configured', () => {
   }
 });
 
-test('GET /health stays open when a token is configured', () => {
-  for (const path of ['/health', '/api/health']) {
-    assert.equal(apiRequestAllowed({
-      method: 'GET', path, authorization: undefined, apiToken: TOKEN,
-    }), true);
+test('GET and HEAD /health stay open when a token is configured', () => {
+  for (const method of ['GET', 'HEAD']) {
+    for (const path of ['/health', '/api/health']) {
+      assert.equal(apiRequestAllowed({
+        method, path, authorization: undefined, apiToken: TOKEN,
+      }), true);
+    }
   }
+  assert.equal(apiRequestAllowed({
+    method: 'HEAD', path: '/nodes', authorization: undefined, apiToken: TOKEN,
+  }), false);
   assert.equal(apiRequestAllowed({
     method: 'POST', path: '/health', authorization: undefined, apiToken: TOKEN,
   }), false);
@@ -172,13 +177,19 @@ test('an accepted API request calls next and writes no response', () => {
     TOKEN,
   );
   enforceApiAuth(
+    { method: 'HEAD', path: '/api/health', headers: {} },
+    res,
+    () => { nextCalls += 1; },
+    TOKEN,
+  );
+  enforceApiAuth(
     { method: 'GET', path: '/nodes', headers: { authorization: `Bearer ${TOKEN}` } },
     res,
     () => { nextCalls += 1; },
     TOKEN,
   );
 
-  assert.equal(nextCalls, 2);
+  assert.equal(nextCalls, 3);
 });
 
 test('the WebSocket accepts every upgrade when no token is configured', () => {

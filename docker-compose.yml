@@ -17,6 +17,10 @@ services:
     environment:
       PORT: 5555
       BIND_HOST: 0.0.0.0
+      # Required because the process binds 0.0.0.0. Set this in the shell or a
+      # gitignored .env file to the same value you save in the dashboard.
+      # Do not commit a real token.
+      API_TOKEN: "${API_TOKEN}"
       POLL_INTERVAL_MS: 2000
       # Set this to a stable value to keep stored SSH passwords readable across
       # rebuilds; otherwise a key is generated into ./config on first run.
