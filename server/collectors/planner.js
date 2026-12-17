@@ -46,7 +46,8 @@ export const ACTIVE_RUN_STATUSES = new Set(['starting', 'downloading', 'pulling'
  */
 export const PLANNER_COMMANDS = {
   runs:
-    `D=${RUNS_DIR}; for r in "$D"/*/; do [ -d "$r" ] || continue; ` +
+    `D=${RUNS_DIR}; printf "@@HOST@@%s\\n" "$(cat /etc/machine-id 2>/dev/null || hostname)"; ` +
+    'for r in "$D"/*/; do [ -d "$r" ] || continue; ' +
     'p="$(cat "$r/pid" 2>/dev/null)"; ' +
     'printf "@@RUN@@%s\\n" "$(basename "$r")"; ' +
     'printf "meta=%s\\n" "$(tr -d "\\n" < "$r/meta.json" 2>/dev/null)"; ' +
@@ -71,6 +72,51 @@ const num = (value) => {
 };
 
 /*
+ * What a browser may learn about a run's key.
+ *
+ * The same shape as a vault preview: an ellipsis and the last four characters,
+ * or null when the run authenticates nothing. The key itself is not part of
+ * this, and a caller must not put it back beside these fields.
+ */
+export function publicApiKeyFields(apiKey) {
+  const key = typeof apiKey === 'string' && apiKey.length > 0 ? apiKey : null;
+  return {
+    hasApiKey: key !== null,
+    apiKeyPreview: key ? `…${key.slice(-4)}` : null,
+  };
+}
+
+/*
+ * Full keys, keyed by run id, outside the run object.
+ *
+ * A snapshot is copied on its way to a browser: JSON, a shallow spread, and
+ * structuredClone all build a new object. A key stored on the run would be
+ * either leaked by that copy or dropped by it. The map is neither. Each poll
+ * is one host's complete run list (@@HOST@@ in the command output), so a
+ * rebuild replaces that host's keys and leaves every other host's alone.
+ */
+const runKeys = new Map();
+const runIdsByHost = new Map();
+
+export function apiKeyForRun(runId) {
+  const key = runKeys.get(runId);
+  return typeof key === 'string' && key.length > 0 ? key : null;
+}
+
+function rememberRunKeys(host, found) {
+  const previous = runIdsByHost.get(host) ?? [];
+  const current = new Set(found.map((entry) => entry.id));
+  for (const id of previous) {
+    if (!current.has(id)) runKeys.delete(id);
+  }
+  for (const { id, apiKey } of found) {
+    if (apiKey) runKeys.set(id, apiKey);
+    else runKeys.delete(id);
+  }
+  runIdsByHost.set(host, [...current]);
+}
+
+/*
  * Status is derived on every poll rather than stored, because the node can
  * change it without the dashboard involved: the run can be killed, or the box
  * rebooted between the download and the launch.
@@ -93,9 +139,12 @@ export function deriveRunStatus(run, nowMs = Date.now()) {
 }
 
 export function parseRuns(text, nowMs = Date.now()) {
+  const source = String(text ?? '');
+  const host = (/@@HOST@@([^\n]*)/.exec(source)?.[1] ?? '').trim();
   const runs = [];
+  const found = [];
 
-  for (const block of String(text ?? '').split('@@RUN@@').slice(1)) {
+  for (const block of source.split('@@RUN@@').slice(1)) {
     const lines = block.split('\n');
     const id = (lines.shift() ?? '').trim();
     if (!RUN_ID_RE.test(id)) continue;
@@ -116,6 +165,7 @@ export function parseRuns(text, nowMs = Date.now()) {
 
     const totalBytes = num(fields.total);
     const phase = String(fields.phase ?? '').trim();
+    const apiKey = String(meta.apiKey ?? '') || null;
 
     const run = {
       id,
@@ -124,9 +174,7 @@ export function parseRuns(text, nowMs = Date.now()) {
       modelRepoId: String(meta.modelRepoId ?? ''),
       containerName: String(meta.containerName ?? ''),
       port: num(meta.port),
-      /* The key is in the container's own argv anyway; surfacing it is what
-       * makes the finished endpoint usable without reading `docker inspect`. */
-      apiKey: String(meta.apiKey ?? '') || null,
+      ...publicApiKeyFields(apiKey),
       phase: RUN_PHASES.includes(phase) ? phase : null,
       pid: num(fields.pid),
       startedAt: num(fields.started),
@@ -139,6 +187,8 @@ export function parseRuns(text, nowMs = Date.now()) {
       downloadedBytes: num(fields.done) ?? 0,
       message: (fields.tail ?? '').trim().slice(0, 200) || null,
     };
+
+    found.push({ id, apiKey });
 
     run.status = deriveRunStatus(run, nowMs);
     /*
@@ -154,6 +204,7 @@ export function parseRuns(text, nowMs = Date.now()) {
     runs.push(run);
   }
 
+  rememberRunKeys(host, found);
   return runs.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
 }
 

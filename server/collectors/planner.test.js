@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseRuns, deriveRunStatus, ACTIVE_RUN_STATUSES, RUN_ID_RE } from './planner.js';
+import {
+  parseRuns,
+  deriveRunStatus,
+  ACTIVE_RUN_STATUSES,
+  RUN_ID_RE,
+  publicApiKeyFields,
+  apiKeyForRun,
+} from './planner.js';
 
 const META = JSON.stringify({
   recipeId: 'qwen38-27b-nvfp4-dflash2',
@@ -142,6 +149,89 @@ test('runs come back newest first', () => {
 test('empty output is no runs, not a crash', () => {
   assert.deepEqual(parseRuns(''), []);
   assert.deepEqual(parseRuns(null), []);
+});
+
+/*
+ * The poll result is what a snapshot and a websocket frame are built from.
+ * The browser sees a preview. The key itself lives in the run-id map, so a
+ * copy of the run cannot leak it and cannot lose it either.
+ */
+test('a parsed run keeps its key in the map and publishes only a preview', () => {
+  const [run] = parseRuns(
+    `@@HOST@@preview\n` +
+      block(ID, { pid: '1', phase: 'ready', started: '1788000000', exit: '0', alive: '0', cancelled: '0' }),
+    NOW,
+  );
+
+  assert.equal(Object.hasOwn(run, 'apiKey'), false);
+  assert.equal(run.hasApiKey, true);
+  assert.equal(run.apiKeyPreview, '…-abc');
+  assert.equal(apiKeyForRun(run.id), 'sk-abc');
+
+  const cloned = structuredClone(run);
+  const rebuilt = { ...run, message: 'rebuilt' };
+  assert.equal(Object.hasOwn(cloned, 'apiKey'), false);
+  assert.equal(apiKeyForRun(cloned.id), 'sk-abc');
+  assert.equal(apiKeyForRun(rebuilt.id), 'sk-abc');
+
+  const wrapped = { ...{ planner: { runs: [cloned] } }, name: 'spark-01' };
+  const wire = JSON.parse(JSON.stringify(wrapped));
+  assert.equal(wire.planner.runs[0].apiKey, undefined);
+  assert.equal(wire.planner.runs[0].hasApiKey, true);
+  assert.equal(wire.planner.runs[0].apiKeyPreview, '…-abc');
+  assert.equal(JSON.stringify(wrapped).includes('sk-abc'), false);
+  assert.equal(JSON.stringify(rebuilt).includes('sk-abc'), false);
+});
+
+test('a run with no key publishes neither a preview nor a key', () => {
+  for (const apiKey of [null, '']) {
+    const meta = JSON.stringify({ recipeId: 'comfy', port: 8188, apiKey });
+    const [run] = parseRuns(
+      `@@HOST@@no-key\n` +
+        block(ID, { meta, pid: '1', phase: 'ready', started: '1788000000', exit: '0', alive: '0', cancelled: '0' }),
+      NOW,
+    );
+    assert.equal(apiKeyForRun(run.id), null, `apiKey ${JSON.stringify(apiKey)} should not be kept`);
+    assert.equal(run.hasApiKey, false);
+    assert.equal(run.apiKeyPreview, null);
+    assert.equal(Object.hasOwn(run, 'apiKey'), false);
+    assert.equal(Object.hasOwn(JSON.parse(JSON.stringify(run)), 'apiKey'), false);
+  }
+
+  const [missing] = parseRuns(
+    `@@HOST@@no-key\n` +
+      block(ID, {
+        meta: JSON.stringify({ recipeId: 'comfy', port: 8188 }),
+        pid: '1',
+        started: '1788000000',
+        exit: '0',
+        alive: '0',
+        cancelled: '0',
+      }),
+    NOW,
+  );
+  assert.equal(missing.hasApiKey, false);
+  assert.equal(missing.apiKeyPreview, null);
+  assert.equal(apiKeyForRun(missing.id), null);
+});
+
+test('one host rebuilding its runs does not drop another host\'s key', () => {
+  const other = 'run-1788000000000-bbbbbbbb';
+  const kept = JSON.stringify({ apiKey: 'sk-abc' });
+  parseRuns(`@@HOST@@host-a\n` + block(ID, { meta: kept, pid: '1', started: '1788000000', exit: '0', alive: '0', cancelled: '0' }), NOW);
+  parseRuns(`@@HOST@@host-b\n` + block(other, { meta: kept, pid: '2', started: '1788000000', exit: '0', alive: '0', cancelled: '0' }), NOW);
+
+  parseRuns('@@HOST@@host-a\n', NOW);
+
+  assert.equal(apiKeyForRun(ID), null);
+  assert.equal(apiKeyForRun(other), 'sk-abc');
+});
+
+test('a key preview is an ellipsis and the last four characters', () => {
+  assert.deepEqual(publicApiKeyFields('sk-abcdef'), { hasApiKey: true, apiKeyPreview: '…cdef' });
+  assert.deepEqual(publicApiKeyFields('ab'), { hasApiKey: true, apiKeyPreview: '…ab' });
+  assert.deepEqual(publicApiKeyFields(null), { hasApiKey: false, apiKeyPreview: null });
+  assert.deepEqual(publicApiKeyFields(''), { hasApiKey: false, apiKeyPreview: null });
 });
 
 test('every active status is one a phase can produce', () => {
