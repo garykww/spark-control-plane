@@ -10,8 +10,11 @@ services:
     volumes:
       # Node list and encrypted secrets survive a rebuild.
       - ./config:/app/config
-      # SSH keys and known_hosts for remote collection.
-      - ~/.ssh:/root/.ssh:ro
+      # Copy the private keys this dashboard should use into
+      # ~/.spark-control-plane/ssh (mode 0600, known_hosts mode 0644).
+      # The server no longer reads ~/.ssh. Mounted read-only onto the
+      # node user's .ssh (/home/node in node:22-alpine).
+      - ${HOME}/.spark-control-plane/ssh:/home/node/.ssh:ro
       # Edit recipes without rebuilding; the server re-reads it on restart.
       - ./recipes.yaml:/app/recipes.yaml:ro
     environment:

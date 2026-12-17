@@ -139,7 +139,7 @@ The DGX Spark is arm64, so build on the Spark itself or pass `--platform linux/a
 docker compose up --build -d
 ```
 
-This mounts `./config` for the node list and `~/.ssh` (read-only) for your keys. Edit the `ports` line in `docker-compose.yml` from `127.0.0.1:5555:5555` to `5555:5555` when you want LAN access.
+This mounts `./config` for the node list. Copy the private keys this dashboard should use into `~/.spark-control-plane/ssh` (mode `0600`, and `known_hosts` mode `0644`); compose mounts that directory read-only. The server no longer reads `~/.ssh` itself. Edit the `ports` line in `docker-compose.yml` from `127.0.0.1:5555:5555` to `5555:5555` when you want LAN access.
 
 One caveat if you add a node with connection type **This machine**: a container can't see the host's real `/proc`, `/sys`, or GPU. Either monitor the host over SSH like any other node, or run the container with `--pid=host --privileged` and set `HOST_NSENTER=1` so commands re-enter the host namespace.
 

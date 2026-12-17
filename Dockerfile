@@ -30,12 +30,16 @@ COPY recipes.yaml ./recipes.yaml
 COPY --from=build /app/dist ./dist
 
 # Node config and encrypted secrets live here; mount a volume to persist them.
-RUN mkdir -p /app/config
+# The process runs as the unprivileged node user that ships with this image,
+# so that user has to own the app tree, including /app/config, at build time.
+RUN mkdir -p /app/config \
+ && chown -R node:node /app
 
 EXPOSE 5555
 ENV PORT=5555 BIND_HOST=0.0.0.0
 
 # tini reaps the ssh child processes the collectors spawn.
+USER node
 ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["node", "server/index.js"]
 
