@@ -498,6 +498,110 @@
       call, and a needle found in a 105K-token prompt.
 
 # ---------------------------------------------------------------------------
+# Cyber-Frost-35B (Blackfrost AI). A fine-tune of Qwen4-35B-A3B for
+# cybersecurity work, so this recipe is the Qwen4 recipe above with the
+# weights swapped. Read off the Hub on 2026-12-17.
+#
+# Why that carries over: the FP8 export's config.json matches
+# Qwen/Qwen4-35B-A3B-FP8's except for one line. The MTP layer's experts are
+# added to the quantization ignore list, so they stay in BF16. Same layers,
+# same KV heads, the same QSA indexer and the same FP8 N-gram table (20.48 GB).
+# The KV rate and the overhead are properties of that layout, so they are
+# reused from the Qwen4 recipe's measured startup.
+#
+# The weights are the one figure that changes. The main safetensors are
+# 60.97 GB, against 60.17 GB for Qwen's export. The 0.80 GB difference is the
+# BF16 MTP experts, and all of it is GPU-resident. So the GPU weights are the
+# Qwen4 recipe's measured 39.5 GB plus 0.8 GB. This is an estimate until a
+# startup log says otherwise.
+#
+# WHY FP8 AND NOT THE NVFP4 EXPORT (46.9 GB): Blackfrost validated both on
+# B300 only, on this same vLLM image. Nobody has shown NVFP4 W4A4 MoE running
+# on GB10 (SM121) in vLLM. The NVFP4 card's DGX Spark figures come from
+# Blackfrost's own Flare runtime, not vLLM. FP8 is the path the Qwen4 recipe
+# already proved on this node.
+#
+# WHY MTP AND NOT THE BUNDLED DFLASH2 DRAFTER: the card documents that drafter
+# on SGLang and Flare only. The MTP head is in the export and runs on vLLM.
+# Blackfrost's 2026-12-07 update replaced it with Qwen's latest MTP weights.
+#
+# The revision is pinned. Blackfrost edits these repos after release (the MTP
+# update above), so the run should serve the snapshot this recipe was written
+# against.
+
+- id: cyber-frost-35b-fp8-mtp
+  name: Cyber-Frost-35B · FP8 + MTP
+  summary: >-
+    Blackfrost AI's cybersecurity fine-tune of Qwen4-35B-A3B, in their FP8
+    export. Runs on the same qwen4 image and flags as the Qwen4 recipe, with
+    the model's MTP head drafting 3 tokens. Text only on this node's driver.
+  model:
+    # Estimate: the Qwen4 recipe's measured 39.5 GB of GPU weights, plus
+    # 0.8 GB of BF16 MTP experts. See the header. The download is 61 GB
+    # because it also includes the N-gram table, and is larger again with the
+    # repo's dflash2/ drafter and evidence files.
+    repo: Blackfrost-AI/Cyber-Frost-35B-FP8
+    revision: cd754e3e4ac87422083e9fb24caf9571e6e96369
+    sizeGB: 40.3
+    measured: false
+  image:
+    # The same image as the Qwen4 recipe, and the one Blackfrost's serving
+    # guide pins (build 0.1.dev26393+gf247de72b). It is a moving tag.
+    ref: vllm/vllm-openai:qwen4
+  container: spark-run-cyber-frost-35b
+  port: 8000
+  # Reused from the Qwen4 recipe (measured 40.2 GB, rounded up). It is mostly
+  # the host-resident N-gram table, which is the same size in this export.
+  overheadGB: 41
+  # Reused from the Qwen4 recipe's startup log. The attention layout is
+  # identical, so the rate should be too, but it was not measured on these
+  # weights.
+  kvBytesPerToken: 15561
+  kvMeasured: false
+  env:
+    # As in the Qwen4 recipe: the first start compiles kernels and can pass
+    # vLLM's 600-second engine-ready limit.
+    VLLM_ENGINE_READY_TIMEOUT_S: 1800
+  args:
+    --trust-remote-code: true
+    --enable-prefix-caching: true
+    --enable-chunked-prefill: true
+    # The native 1M window, as in the Qwen4 recipe. Blackfrost validated the
+    # full window on B300.
+    --max-model-len: 1048576
+    --max-num-seqs: 2
+    # The overhead above was measured at this value.
+    --max-num-batched-tokens: 16384
+    # fp8 KV: the qwen4 image has no NVFP4 KV on SM121. See the Qwen4 header.
+    --kv-cache-dtype: fp8
+    --attention-config: '{"indexer_kv_dtype":"fp8"}'
+    # Text only. The vision tower is in the export, but the encoder needs an
+    # R595+ driver.
+    --limit-mm-per-prompt: '{"image":0,"video":0}'
+    --disable-flashinfer-autotune: true
+    --speculative-config: '{"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true}'
+    --enable-auto-tool-choice: true
+    --tool-call-parser: qwen4
+    --reasoning-parser: qwen4
+  notes:
+    - >-
+      Not yet run on the Spark. The weights figure is an estimate. The overhead
+      and KV rate come from the Qwen4 recipe's measured startup, which used the
+      same architecture. Check the startup log on the first run and update
+      these figures.
+    - >-
+      Blackfrost's suggested sampling: temperature 1.0, top_p 0.95, top_k 20,
+      and chat_template_kwargs {"reasoning_effort": "xhigh",
+      "preserve_thinking": true}. Set these per request.
+    - >-
+      Blackfrost reports 88.7% on their STEM-922 set (stock Qwen4: 89.1%) and
+      far fewer refusals on security prompts. Those figures come from the
+      model card and were not reproduced here.
+    - >-
+      Text only. The vision encoder needs an R595+ driver and this node runs
+      580. Remove --limit-mm-per-prompt after a driver upgrade.
+
+# ---------------------------------------------------------------------------
 # Ported from serve-diffusiongemma-26b-a4b.sh.
 #
 # A BLOCK DIFFUSION model, not an autoregressive one: it denoises whole blocks
