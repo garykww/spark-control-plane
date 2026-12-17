@@ -15,6 +15,7 @@ Each node gets a summary card on the Overview tab and a full page of its own:
 - **Unified memory** — on GB10 the CPU and GPU share one LPDDR5X pool, and the UI labels it as such instead of pretending there's separate VRAM
 - **CPU** — aggregate and per-core utilisation, load averages
 - **Storage and network** — per-mount capacity, per-interface throughput
+- **ConnectX** — per-port RDMA and IP throughput, utilisation against the negotiated link rate, and congestion/retransmit signals. NCCL over RoCE bypasses the kernel network stack, so this is the only place tensor-parallel traffic between two Sparks shows up
 - **Inference** — auto-detects vLLM, llama.cpp, SGLang, TGI, and Ollama, then tracks decode and prefill throughput, cached prompt tokens, queue depth, KV cache usage, and what the server actually served over the last ten minutes
 - **Containers** — every Docker container on the node, with start, stop, and restart buttons
 - **Model runs** — pick a serving recipe, tune its context and concurrency against the node's free memory, then let the dashboard fetch the weights, get the image, start the container and wait for it to serve
@@ -295,7 +296,7 @@ The node detail page lists a set of **recipes** — whole serving configurations
 
 ![picking a recipe and pricing it against the node's free memory](docs/model-runs.png)
 
-The catalogue ships eight, across three runtimes — `vllm`, `sglang` and `service`:
+The catalogue ships nine, across three runtimes — `vllm`, `sglang` and `service`:
 
 | Recipe | From | Figures |
 | --- | --- | --- |
@@ -304,6 +305,7 @@ The catalogue ships eight, across three runtimes — `vllm`, `sglang` and `servi
 | **Qwen3.6-35B-A3B · NVFP4 + DFlash** | `serve-qwen36-35b-a3b-dflash.sh` | Weights measured on the node, KV derived from its `config.json`; the overhead figure is an estimate, and the panel labels it |
 | **DiffusionGemma-26B-A4B · NVFP4** | `serve-diffusiongemma-26b-a4b.sh` | Measured, off a real startup log for this model on the node |
 | **ComfyUI · MiniMax H3**, and a SageAttention variant | `run-comfyui-h3-spark.sh` | Measured on a GB10; `service` recipes, so no KV cache and nothing to tune |
+| **ComfyUI · Qwen-Image-2.1** | [Comfy-Org/Qwen-Image-2.1](https://huggingface.co/Comfy-Org/Qwen-Image-2.1) | Measured on a GB10; builds its image on the H3 one with a newer ComfyUI |
 | **Qwen3-ASR-1.7B · BF16** | [QwenLM/Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) | Weights measured off the Hub, KV derived from `config.json`, overhead estimated; builds its image |
 | **GLM-ASR-Nano-2512 · BF16** | the model card | Weights measured off the Hub, KV derived from `config.json` |
 

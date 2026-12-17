@@ -11,6 +11,7 @@ import {
   parsePmon,
   parseSmCount,
 } from './collectors/gpu.js';
+import { CONNECTX_COMMANDS, pairLinks, parseConnectx } from './collectors/connectx.js';
 import { DOCKER_COMMANDS, parseContainers, parseImages } from './collectors/docker.js';
 import {
   HF_PROBE_COMMAND,
@@ -153,6 +154,7 @@ class NodeMonitor {
       dockerError: null,
       storage: [],
       network: [],
+      connectx: [],
       thermal: [],
       llm: [],
     };
@@ -263,6 +265,7 @@ class NodeMonitor {
     const [sections, llmProbes] = await Promise.all([
       runBatch(this.runner, {
         ...SYSTEM_COMMANDS,
+        ...CONNECTX_COMMANDS,
         ...GPU_COMMANDS,
         ...DOCKER_COMMANDS,
         ...PLANNER_COMMANDS,
@@ -279,6 +282,7 @@ class NodeMonitor {
     for (const gpu of gpus) gpu.smCount = this.smCount;
     const docker = parseContainers(sections.docker || '');
     const runs = parseRuns(sections.runs || '');
+    const connectx = parseConnectx(sections.connectx || '');
 
     const now = Date.now();
     const elapsedSeconds = this.previous ? (now - this.previous.at) / 1000 : 0;
@@ -310,6 +314,7 @@ class NodeMonitor {
       thermal: system.thermal,
       storage: system.storage,
       network: this.#deriveNetwork(system, elapsedSeconds),
+      connectx: this.#deriveConnectx(connectx, elapsedSeconds),
       llm: this.#deriveLlm(llmProbes, elapsedSeconds),
     };
 
@@ -326,6 +331,7 @@ class NodeMonitor {
       at: now,
       cpu: system.cpuRaw,
       interfaces: system.interfacesRaw,
+      connectx,
       llm: llmProbes.map((p) => ({ id: p.id, counters: p.counters })),
     };
 
@@ -462,6 +468,47 @@ class NodeMonitor {
         ...iface,
         rxRate: rate(iface.rxBytes, before?.rxBytes, elapsedSeconds) ?? 0,
         txRate: rate(iface.txBytes, before?.txBytes, elapsedSeconds) ?? 0,
+      };
+    });
+  }
+
+  /*
+   * RDMA and IP counters are disjoint (see collectors/connectx.js), so their
+   * sum is the whole load on the wire. Utilisation is the busier direction
+   * against the negotiated link rate - the link is full-duplex, so a rail
+   * sending at line rate is saturated even if it receives nothing.
+   */
+  #deriveConnectx(ports, elapsedSeconds) {
+    const prev = new Map((this.previous?.connectx ?? []).map((p) => [p.id, p]));
+    return ports.map((port) => {
+      const before = prev.get(port.id);
+      const r = (key) => rate(port[key], before?.[key], elapsedSeconds) ?? 0;
+
+      const rdmaRxRate = r('rdmaRxBytes');
+      const rdmaTxRate = r('rdmaTxBytes');
+      const ipRxRate = r('ipRxBytes');
+      const ipTxRate = r('ipTxBytes');
+      const rxRate = rdmaRxRate + ipRxRate;
+      const txRate = rdmaTxRate + ipTxRate;
+
+      const active = port.state === 'ACTIVE';
+      const linkBytesPerSecond = active && port.rateGbps ? (port.rateGbps * 1e9) / 8 : null;
+
+      return {
+        ...port,
+        /* A down port still reports a nominal rate; it means nothing there. */
+        rateGbps: active ? port.rateGbps : null,
+        rdmaRxRate,
+        rdmaTxRate,
+        ipRxRate,
+        ipTxRate,
+        rxRate,
+        txRate,
+        utilization: linkBytesPerSecond
+          ? Math.min(100, (Math.max(rxRate, txRate) / linkBytesPerSecond) * 100)
+          : null,
+        cnpRate: r('cnpHandled'),
+        retransmitRate: r('retransmitEvents'),
       };
     });
   }
@@ -619,15 +666,17 @@ export class Monitor extends EventEmitter {
   }
 
   snapshot() {
-    const nodes = registry.list().filter((n) => n.enabled);
+    const nodes = registry.list().filter((n) => n.enabled).map((node) => {
+      const monitor = this.#monitors.get(node.id);
+      return monitor ? { ...monitor.snapshot, name: node.name, type: node.type } : null;
+    }).filter(Boolean);
     return {
       at: Date.now(),
       demoMode: config.demoMode,
       pollIntervalMs: config.pollIntervalMs,
-      nodes: nodes.map((node) => {
-        const monitor = this.#monitors.get(node.id);
-        return monitor ? { ...monitor.snapshot, name: node.name, type: node.type } : null;
-      }).filter(Boolean),
+      nodes,
+      /* Cables between monitored nodes, matched from both ends' ports. */
+      links: pairLinks(nodes),
     };
   }
 

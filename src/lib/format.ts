@@ -22,6 +22,18 @@ export function bytesPerSecond(value: number | null | undefined): string {
   return `${bytes(value)}/s`;
 }
 
+/* Link throughput in decimal bits, the unit NIC rates are quoted in
+ * ("200 Gb/sec"), so a reading can be compared against the link at a glance. */
+export function bitsPerSecond(bytesPerSec: number | null | undefined): string {
+  if (bytesPerSec === null || bytesPerSec === undefined || !Number.isFinite(bytesPerSec)) return DASH;
+  const bits = bytesPerSec * 8;
+  if (bits < 1) return '0 b/s';
+  const units = ['b/s', 'Kb/s', 'Mb/s', 'Gb/s', 'Tb/s'];
+  const exponent = Math.min(units.length - 1, Math.floor(Math.log10(bits) / 3));
+  const scaled = bits / 1000 ** exponent;
+  return `${scaled.toFixed(scaled < 10 && exponent > 0 ? 2 : 1)} ${units[exponent]}`;
+}
+
 export function percent(value: number | null | undefined, digits = 0): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return DASH;
   return `${value.toFixed(digits)}%`;
