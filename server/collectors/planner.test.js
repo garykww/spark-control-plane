@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseRuns, deriveRunStatus, ACTIVE_RUN_STATUSES, RUN_ID_RE } from './planner.js';
+import { parseRuns, deriveRunStatus, ACTIVE_RUN_STATUSES, RUN_ID_RE, publicApiKeyFields } from './planner.js';
 
 const META = JSON.stringify({
   recipeId: 'qwen38-27b-nvfp4-dflash2',
@@ -142,6 +142,72 @@ test('runs come back newest first', () => {
 test('empty output is no runs, not a crash', () => {
   assert.deepEqual(parseRuns(''), []);
   assert.deepEqual(parseRuns(null), []);
+});
+
+/*
+ * The poll result is what a snapshot and a websocket frame are built from, so
+ * the shape parseRuns returns is the shape a browser sees. The key stays on
+ * the object for the key route and is absent from anything JSON will send.
+ */
+test('a parsed run keeps its key in memory and publishes only a preview', () => {
+  const [run] = parseRuns(
+    block(ID, { pid: '1', phase: 'ready', started: '1788000000', exit: '0', alive: '0', cancelled: '0' }),
+    NOW,
+  );
+
+  assert.equal(run.apiKey, 'sk-abc');
+  assert.equal(Object.keys(run).includes('apiKey'), false);
+  assert.equal(run.hasApiKey, true);
+  assert.equal(run.apiKeyPreview, '…-abc');
+
+  /* What monitor.snapshot does: a shallow copy of the node, same run objects. */
+  const wrapped = { ...{ planner: { runs: [run] } }, name: 'spark-01' };
+  assert.equal(wrapped.planner.runs[0].apiKey, 'sk-abc');
+
+  const wire = JSON.parse(JSON.stringify(wrapped));
+  assert.equal(wire.planner.runs[0].apiKey, undefined);
+  assert.equal(wire.planner.runs[0].hasApiKey, true);
+  assert.equal(wire.planner.runs[0].apiKeyPreview, '…-abc');
+  assert.equal(JSON.stringify(wrapped).includes('sk-abc'), false);
+  /* A spread of the run itself, which is the other way a field list gets built. */
+  assert.equal(Object.hasOwn({ ...run }, 'apiKey'), false);
+  assert.equal(JSON.stringify({ ...run }).includes('sk-abc'), false);
+});
+
+test('a run with no key publishes neither a preview nor a key', () => {
+  for (const apiKey of [null, '']) {
+    const meta = JSON.stringify({ recipeId: 'comfy', port: 8188, apiKey });
+    const [run] = parseRuns(
+      block(ID, { meta, pid: '1', phase: 'ready', started: '1788000000', exit: '0', alive: '0', cancelled: '0' }),
+      NOW,
+    );
+    assert.equal(run.apiKey, null, `apiKey ${JSON.stringify(apiKey)} should not be kept`);
+    assert.equal(run.hasApiKey, false);
+    assert.equal(run.apiKeyPreview, null);
+    assert.equal(Object.hasOwn(JSON.parse(JSON.stringify(run)), 'apiKey'), false);
+  }
+
+  const [missing] = parseRuns(
+    block(ID, {
+      meta: JSON.stringify({ recipeId: 'comfy', port: 8188 }),
+      pid: '1',
+      started: '1788000000',
+      exit: '0',
+      alive: '0',
+      cancelled: '0',
+    }),
+    NOW,
+  );
+  assert.equal(missing.hasApiKey, false);
+  assert.equal(missing.apiKeyPreview, null);
+  assert.equal(missing.apiKey, null);
+});
+
+test('a key preview is an ellipsis and the last four characters', () => {
+  assert.deepEqual(publicApiKeyFields('sk-abcdef'), { hasApiKey: true, apiKeyPreview: '…cdef' });
+  assert.deepEqual(publicApiKeyFields('ab'), { hasApiKey: true, apiKeyPreview: '…ab' });
+  assert.deepEqual(publicApiKeyFields(null), { hasApiKey: false, apiKeyPreview: null });
+  assert.deepEqual(publicApiKeyFields(''), { hasApiKey: false, apiKeyPreview: null });
 });
 
 test('every active status is one a phase can produce', () => {

@@ -133,10 +133,20 @@ export const api = {
   /* Returns once the sequence is under way on the node, not when the model is
    * serving - the first run of a recipe downloads tens of gigabytes. */
   startRun: (nodeId: string, body: RunTuning & { recipeId: string }) =>
-    request<{ ok: boolean; runId: string; apiKey: string; port: number }>(`/nodes/${nodeId}/runs`, {
+    request<{
+      ok: boolean;
+      runId: string;
+      hasApiKey: boolean;
+      apiKeyPreview: string | null;
+      port: number;
+    }>(`/nodes/${nodeId}/runs`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  /* The only call that returns a run's full bearer token. */
+  runApiKey: (nodeId: string, runId: string) =>
+    request<{ apiKey: string }>(`/nodes/${nodeId}/runs/${runId}/key`),
 
   cancelRun: (nodeId: string, runId: string) =>
     request<{ ok: boolean }>(`/nodes/${nodeId}/runs/${runId}/cancel`, { method: 'POST' }),

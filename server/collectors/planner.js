@@ -71,6 +71,21 @@ const num = (value) => {
 };
 
 /*
+ * What a browser may learn about a run's key.
+ *
+ * The same shape as a vault preview: an ellipsis and the last four characters,
+ * or null when the run authenticates nothing. The key itself is not part of
+ * this, and a caller must not put it back beside these fields.
+ */
+export function publicApiKeyFields(apiKey) {
+  const key = typeof apiKey === 'string' && apiKey.length > 0 ? apiKey : null;
+  return {
+    hasApiKey: key !== null,
+    apiKeyPreview: key ? `…${key.slice(-4)}` : null,
+  };
+}
+
+/*
  * Status is derived on every poll rather than stored, because the node can
  * change it without the dashboard involved: the run can be killed, or the box
  * rebooted between the download and the launch.
@@ -124,9 +139,6 @@ export function parseRuns(text, nowMs = Date.now()) {
       modelRepoId: String(meta.modelRepoId ?? ''),
       containerName: String(meta.containerName ?? ''),
       port: num(meta.port),
-      /* The key is in the container's own argv anyway; surfacing it is what
-       * makes the finished endpoint usable without reading `docker inspect`. */
-      apiKey: String(meta.apiKey ?? '') || null,
       phase: RUN_PHASES.includes(phase) ? phase : null,
       pid: num(fields.pid),
       startedAt: num(fields.started),
@@ -139,6 +151,21 @@ export function parseRuns(text, nowMs = Date.now()) {
       downloadedBytes: num(fields.done) ?? 0,
       message: (fields.tail ?? '').trim().slice(0, 200) || null,
     };
+
+    /*
+     * The full key stays on the run: meta.json is the source of truth, the
+     * launcher still passes --api-key, and GET /runs/:id/key reads it back
+     * from this object. It is not enumerable, so a snapshot, a websocket
+     * frame, or any JSON form of this run carries the preview instead.
+     */
+    const apiKey = String(meta.apiKey ?? '') || null;
+    Object.defineProperty(run, 'apiKey', {
+      value: apiKey,
+      enumerable: false,
+      writable: false,
+      configurable: false,
+    });
+    Object.assign(run, publicApiKeyFields(apiKey));
 
     run.status = deriveRunStatus(run, nowMs);
     /*

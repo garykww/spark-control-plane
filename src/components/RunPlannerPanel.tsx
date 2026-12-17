@@ -914,10 +914,17 @@ function RunProgress({
               http://{node.host?.hostname ?? node.name}:{run.port}/v1
             </code>
           </div>
-          {/* The key is masked by default: this panel is often on screen while
-              someone else is looking at it, and a bearer token that grants the
-              endpoint is not something to leave sitting in plain view. */}
-          {run.apiKey && <SecretField label="Bearer token" value={run.apiKey} />}
+          {/* The snapshot carries a preview, not the token. Revealing or copying
+              fetches it, and this panel is often on screen while someone else
+              is looking at it. */}
+          {run.hasApiKey && run.apiKeyPreview && (
+            <SecretField
+              key={run.id}
+              label="Bearer token"
+              preview={run.apiKeyPreview}
+              load={() => api.runApiKey(node.nodeId, run.id).then((body) => body.apiKey)}
+            />
+          )}
         </div>
       )}
     </div>
@@ -1010,46 +1017,120 @@ function ConfirmDialog({
 }
 
 /*
- * A secret shown on demand: masked, revealable, copyable.
+ * A bearer token shown as its preview until someone asks for the rest.
  *
- * It is a real <input> rather than masked text so the value can be selected and
- * copied by hand, which matters because the clipboard API is not always there
- * to help. It needs a secure context, and this dashboard is routinely opened
- * over plain HTTP on a LAN address - where `navigator.clipboard` is undefined.
- * So copying falls back to selecting the field and asking the browser to copy
- * the selection, and if even that is refused the text is left selected with a
- * prompt to press the shortcut, which always works.
+ * The snapshot never carries the key. Showing or copying fetches it, and the
+ * field is a real <input> so the fallback can select the fetched value: the
+ * clipboard API needs a secure context, and this dashboard is routinely opened
+ * over plain HTTP on a LAN address, where `navigator.clipboard` is undefined.
+ * Copying then falls back to selecting the field, and if even that is refused
+ * the text is left selected with a prompt to press the shortcut.
  */
-function SecretField({ label, value }: { label: string; value: string }) {
+function SecretField({
+  label,
+  preview,
+  load,
+}: {
+  label: string;
+  preview: string;
+  load: () => Promise<string>;
+}) {
+  const [secret, setSecret] = useState<string | null>(null);
   const [revealed, setRevealed] = useState(false);
+  const [pending, setPending] = useState(false);
   const [copied, setCopied] = useState<'copied' | 'select' | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLInputElement>(null);
+  const selectAfterReveal = useRef(false);
 
   useEffect(() => {
-    if (!copied) return;
+    if (!copied) return undefined;
     const timer = setTimeout(() => setCopied(null), 2500);
     return () => clearTimeout(timer);
   }, [copied]);
 
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied('copied');
-      return;
-    } catch {
-      /* No clipboard API, or permission refused - fall through to selecting. */
-    }
-
+  /* The fallback copy can only select the key once it is actually in the
+   * field, which is the render after the fetch. */
+  useEffect(() => {
+    if (!selectAfterReveal.current || !revealed || !secret) return;
+    selectAfterReveal.current = false;
     const field = ref.current;
     if (!field) return;
-
-    /* Selecting needs the value visible; a masked field copies dots in some
-     * browsers. Revealing is the lesser evil when the alternative is a button
-     * that silently does nothing. */
-    setRevealed(true);
     field.focus();
     field.select();
-    setCopied(document.execCommand?.('copy') ? 'copied' : 'select');
+    let ok = false;
+    try {
+      ok = Boolean(document.execCommand?.('copy'));
+    } catch {
+      ok = false;
+    }
+    setCopied(ok ? 'copied' : 'select');
+  }, [revealed, secret]);
+
+  const ensure = async () => {
+    if (secret) return secret;
+    const full = await load();
+    if (!full) throw new Error('this run has no API key');
+    setSecret(full);
+    return full;
+  };
+
+  const selectField = () => {
+    const field = ref.current;
+    if (!field) return;
+    field.focus();
+    field.select();
+    let ok = false;
+    try {
+      ok = Boolean(document.execCommand?.('copy'));
+    } catch {
+      ok = false;
+    }
+    setCopied(ok ? 'copied' : 'select');
+  };
+
+  const toggle = async () => {
+    if (revealed) {
+      setRevealed(false);
+      return;
+    }
+    setPending(true);
+    try {
+      await ensure();
+      setError(null);
+      setRevealed(true);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const copy = async () => {
+    setPending(true);
+    try {
+      const full = await ensure();
+      setError(null);
+      try {
+        await navigator.clipboard.writeText(full);
+        setCopied('copied');
+        return;
+      } catch {
+        /* No clipboard API, or permission refused - fall through to selecting. */
+      }
+      /* A masked or stale field copies the wrong text. Wait until the fetched
+       * key is what the input shows, then select that. */
+      if (ref.current?.value === full) {
+        selectField();
+      } else {
+        selectAfterReveal.current = true;
+        setRevealed(true);
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setPending(false);
+    }
   };
 
   return (
@@ -1058,8 +1139,8 @@ function SecretField({ label, value }: { label: string; value: string }) {
       <input
         ref={ref}
         readOnly
-        type={revealed ? 'text' : 'password'}
-        value={value}
+        type="text"
+        value={revealed && secret ? secret : preview}
         aria-label={label}
         onFocus={(event) => event.currentTarget.select()}
         className="min-w-0 flex-1 rounded border border-hairline bg-surface-0 px-2 py-1 font-mono text-[11px] text-ink outline-none focus:border-[color:var(--series-gpu)]"
@@ -1069,7 +1150,8 @@ function SecretField({ label, value }: { label: string; value: string }) {
           nothing to a screen reader or to someone who has not seen it before. */}
       <IconButton
         label={revealed ? 'Hide the token' : 'Show the token'}
-        onClick={() => setRevealed((on) => !on)}
+        onClick={toggle}
+        disabled={pending}
       >
         {revealed ? <EyeOffIcon /> : <EyeIcon />}
       </IconButton>
@@ -1077,11 +1159,17 @@ function SecretField({ label, value }: { label: string; value: string }) {
         label={copied === 'copied' ? 'Copied' : 'Copy the token'}
         active={copied === 'copied'}
         onClick={copy}
+        disabled={pending}
       >
         {copied === 'copied' ? <CheckIcon /> : <CopyIcon />}
       </IconButton>
       {copied === 'select' && (
         <span className="text-ink-muted">selected — press {shortcut()} to copy</span>
+      )}
+      {error && (
+        <span className="basis-full" style={{ color: 'var(--status-serious)' }}>
+          {error}
+        </span>
       )}
     </div>
   );
@@ -1096,11 +1184,13 @@ const shortcut = () =>
 function IconButton({
   label,
   active,
+  disabled,
   onClick,
   children,
 }: {
   label: string;
   active?: boolean;
+  disabled?: boolean;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -1108,9 +1198,10 @@ function IconButton({
     <button
       type="button"
       onClick={onClick}
+      disabled={disabled}
       title={label}
       aria-label={label}
-      className={`inline-flex shrink-0 cursor-pointer items-center justify-center rounded border border-hairline p-1.5 transition-colors hover:bg-surface-1 hover:text-ink ${
+      className={`inline-flex shrink-0 cursor-pointer items-center justify-center rounded border border-hairline p-1.5 transition-colors hover:bg-surface-1 hover:text-ink disabled:cursor-default disabled:opacity-50 ${
         active ? 'text-[color:var(--status-good)]' : 'text-ink-secondary'
       }`}
     >

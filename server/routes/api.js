@@ -18,7 +18,7 @@ import {
   reclaim,
 } from '../huggingface.js';
 import { ACTIVE_STATUSES } from '../collectors/huggingface.js';
-import { startRun, cancelRun, stopRun, clearRun } from '../planner.js';
+import { startRun, presentStartedRun, cancelRun, stopRun, clearRun } from '../planner.js';
 import { publicRecipes, recipeById, planRecipe, RECIPES_ERROR } from '../recipes.js';
 import { DGX_SPARK_SPEC } from '../collectors/specs.js';
 
@@ -305,7 +305,23 @@ api.post('/nodes/:id/runs', route(async (req, res) => {
     tuning: plan.tuning,
   });
   monitor.refreshSoon(req.params.id);
-  res.status(201).json(result);
+  res.status(201).json(presentStartedRun(result));
+}));
+
+/*
+ * The only response that still returns a run's full key. Snapshots, websocket
+ * frames and the start-run body carry a preview; the panel fetches this when
+ * someone reveals or copies the token. The key is the one on the in-memory
+ * run from the last poll, which is the same object meta.json was read into.
+ */
+api.get('/nodes/:id/runs/:runId/key', route(async (req, res) => {
+  requireNode(req);
+  const runs = monitor.snapshotFor(req.params.id)?.planner?.runs ?? [];
+  const run = runs.find((entry) => entry.id === req.params.runId);
+  if (!run?.apiKey) {
+    throw Object.assign(new Error(run ? 'this run has no API key' : 'run not found'), { status: 404 });
+  }
+  res.json({ apiKey: run.apiKey });
 }));
 
 /* Stops the sequence wherever it has got to, and removes the container if one

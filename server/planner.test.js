@@ -6,6 +6,7 @@ import {
   assertRunId,
   buildRunScript,
   buildRunMeta,
+  presentStartedRun,
   startRun,
   cancelRun,
   stopRun,
@@ -416,7 +417,46 @@ test('a vllm run records what it was priced at, so the panel can show it back', 
   assert.equal(meta.contextLength, TUNING.contextLength);
   assert.equal(meta.maxRequests, TUNING.maxRequests);
   assert.equal(meta.gpuMemoryUtilization, TUNING.gpuMemoryUtilization);
+  /* meta.json keeps the full key. The launcher reads it back on the next poll. */
   assert.equal(meta.apiKey, API_KEY);
+  assert.equal(JSON.stringify(meta).includes(API_KEY), true);
+});
+
+/*
+ * The body of POST /api/nodes/:id/runs. The key above is what was just written
+ * to the node; this is what the browser is allowed to see instead.
+ */
+test('the start-run response carries a preview in place of the key', () => {
+  const presented = presentStartedRun({
+    ok: true,
+    runId: RUN_ID,
+    recipeId: KEPT,
+    port: 8000,
+    apiKey: API_KEY,
+    tuning: TUNING,
+  });
+
+  assert.equal(presented.ok, true);
+  assert.equal(presented.runId, RUN_ID);
+  assert.equal(presented.port, 8000);
+  assert.equal(presented.tuning, TUNING);
+  assert.equal(presented.hasApiKey, true);
+  assert.equal(presented.apiKeyPreview, `…${API_KEY.slice(-4)}`);
+  assert.equal(Object.hasOwn(presented, 'apiKey'), false);
+  assert.equal(JSON.stringify(presented).includes(API_KEY), false);
+});
+
+test('the start-run response admits a missing key instead of inventing a preview', () => {
+  const presented = presentStartedRun({ ok: true, runId: RUN_ID, port: 8188, apiKey: null });
+
+  assert.equal(presented.hasApiKey, false);
+  assert.equal(presented.apiKeyPreview, null);
+  assert.equal(presented.port, 8188);
+  assert.equal(Object.hasOwn(presented, 'apiKey'), false);
+
+  const empty = presentStartedRun({ ok: true, runId: RUN_ID, apiKey: '' });
+  assert.equal(empty.hasApiKey, false);
+  assert.equal(empty.apiKeyPreview, null);
 });
 
 test('a declared command replaces the image CMD, and a recipe without one adds nothing', () => {
