@@ -292,9 +292,54 @@ test('a service is launched with the image\'s own entrypoint and no serving flag
 test('a service publishes its own container port and shares the IPC namespace', () => {
   const script = serviceScript();
 
-  assert.ok(script.includes("-p '0.0.0.0:8188:8188'"));
+  /* No bearer token and no `publish: lan`, so the host port stays on loopback.
+   * The recipe's own `--listen 0.0.0.0` is the process inside the container. */
+  assert.ok(script.includes("-p '127.0.0.1:8188:8188'"));
+  assert.equal(script.includes("-p '0.0.0.0:8188:8188'"), false);
   assert.ok(script.includes('--ipc=host'));
   assert.equal(script.includes('--shm-size'), false);
+});
+
+test('publish: lan keeps an unauthenticated service on every interface', () => {
+  const script = buildRunScript({
+    runId: RUN_ID,
+    recipe: { ...SERVICE, publish: 'lan' },
+    port: SERVICE.port,
+    apiKey: null,
+    cpuset: null,
+    tuning: null,
+  });
+
+  assert.ok(script.includes("-p '0.0.0.0:8188:8188'"));
+});
+
+/* A bearer token is what the service launches with, not what the probe sends.
+ * That service is already authenticated, so it keeps every interface. */
+test('a service that launches with a bearer token still publishes on every interface', () => {
+  const script = buildRunScript({
+    runId: RUN_ID,
+    recipe: { ...SERVICE, readiness: { path: '/system_stats', auth: 'bearer' } },
+    port: SERVICE.port,
+    apiKey: API_KEY,
+    cpuset: null,
+    tuning: null,
+  });
+
+  assert.ok(script.includes("-p '0.0.0.0:8188:8188'"));
+});
+
+test('anything other than publish: lan leaves an unauthenticated service on loopback', () => {
+  for (const publish of [undefined, null, 'loopback', 'host']) {
+    const script = buildRunScript({
+      runId: RUN_ID,
+      recipe: { ...SERVICE, publish },
+      port: SERVICE.port,
+      apiKey: null,
+      cpuset: null,
+      tuning: null,
+    });
+    assert.ok(script.includes("-p '127.0.0.1:8188:8188'"), `publish ${String(publish)} should stay on loopback`);
+  }
 });
 
 test('declared volumes are created before they are bound', () => {
@@ -455,6 +500,19 @@ test('an sglang recipe goes through the image entrypoint rather than replacing i
 test('an sglang container is told to bind every interface, on its own port', () => {
   const script = scriptFor(SGLANG_RUN);
   assert.ok(script.includes(`'--host' '0.0.0.0' '--port' '8003'`));
+});
+
+/* The docker publish address is not the probe. SGLang's probe sends no key,
+ * and the server still takes --api-key, so the port stays on every interface.
+ * A vLLM recipe is the same flag it has always been. */
+test('an engine publish flag is unchanged', () => {
+  assert.ok(scriptFor(KEPT).includes("-p '0.0.0.0:8000:8000'"));
+
+  const sglang = recipeById(SGLANG_RUN);
+  assert.equal(sglang.readiness.auth, 'none');
+  assert.equal(sglang.publish, null);
+  const script = scriptFor(SGLANG_RUN);
+  assert.ok(script.includes("-p '0.0.0.0:8000:8003'"));
 });
 
 /*

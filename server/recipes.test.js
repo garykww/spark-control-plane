@@ -787,9 +787,31 @@ test('a service recipe loads with its own entrypoint, port and readiness probe',
   assert.equal(recipe.containerPort, 8188);
   assert.deepEqual(recipe.readiness, { path: '/system_stats', auth: 'none' });
   assert.equal(recipe.ipcHost, true);
+  assert.equal(recipe.publish, null);
   /* No serving flags at all - the image knows how to start itself. */
   assert.deepEqual(recipe.args, []);
   assert.equal(recipe.model, null);
+});
+
+test('publish: lan is accepted, and any other value is refused', () => {
+  const opened = service({ '  ipcHost: true': '  ipcHost: true\n  publish: lan' });
+  assert.equal(opened.publish, 'lan');
+
+  assert.throws(
+    () => service({ '  ipcHost: true': '  ipcHost: true\n  publish: everywhere' }),
+    /publish must be "lan"/,
+  );
+});
+
+/* ComfyUI has no bearer token. Leaving publish unset is what keeps those
+ * recipes on loopback; setting publish: lan would put the UI on every interface. */
+test('shipped ComfyUI recipes do not opt into the LAN', () => {
+  for (const id of ['comfyui-minimax-h3', 'comfyui-minimax-h3-sage', 'comfyui-qwen-image-2-1']) {
+    const recipe = recipeById(id);
+    assert.equal(recipe.runtime, 'service', id);
+    assert.equal(recipe.readiness.auth, 'none', id);
+    assert.equal(recipe.publish, null, id);
+  }
 });
 
 test('the two runtimes default their container port and readiness differently', () => {
