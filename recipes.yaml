@@ -364,6 +364,140 @@
       pays the JIT cold start the script's warm-up request absorbed.
 
 # ---------------------------------------------------------------------------
+# Qwen4-35B-A3B. No script behind it: this follows vLLM's own recipe
+# (recipes.vllm.ai/Qwen/Qwen4-35B-A3B, read 2026-12-09) and adjusts it for the
+# Spark's notes on that page.
+#
+# The layout is close to Qwen3.6-35B-A3B: 40 layers, 3 Gated DeltaNet to 1
+# full-attention, 2 KV heads at head_dim 256. Three things are new, and each
+# changes a figure below:
+#
+#   - Full attention is Qwen Sparse Attention, with an indexer that keeps its
+#     own small compressed KV (1 head x 128 dim, compress ratio 4).
+#   - A 20B-parameter N-gram embedding table ("Engram"). vLLM keeps it in host
+#     memory (cpu_offload=True). On the Spark host memory IS the GPU's memory,
+#     and vLLM counts it inside the fraction as non-torch memory - which is
+#     why the overhead below is so large.
+#   - A built-in 1-layer MTP head, used for speculative decoding. No separate
+#     drafter repo is needed.
+#
+# MEASURED on nv-spark-01, 2026-12-10, on this recipe at
+# --gpu-memory-utilization 0.75, --max-model-len 262144, --max-num-seqs 1:
+#
+#   Model loading took                                   36.79 GiB
+#   consumed memory (weights + non-torch)                72.33 GiB
+#   peak activation                                       1.60 GiB
+#   CUDAGraph memory                                      0.27 GiB
+#   Available KV cache memory                            17.33 GiB
+#   GPU KV cache size                                1,195,807 tokens
+#
+# So everything that is not weights or KV is 72.33 - 36.79 + 1.60 + 0.27 =
+# 37.41 GiB (40.2 GB), and the pool gives 17.33 GiB / 1,195,807 = 15,561
+# bytes per token. The first attempt ran at 0.55 on an overhead estimate of
+# 12 GB and failed with "Available KV cache memory: -5.41 GiB".
+#
+# WHY NOT NVFP4 WEIGHTS, as the other Qwen recipes use: the only ModelOpt
+# export, RadixArk/Qwen4-35B-A3B-NVFP4 (46.9 GB), says it runs on SGLang only
+# and was validated on GB300. vLLM's recipe serves Qwen's own FP8 export, so
+# this one does too.
+#
+# WHAT DID NOT CARRY OVER from vLLM's recipe, and why:
+#
+#   --kv-cache-dtype nvfp4   The page says the qwen4 image predates NVFP4 KV
+#                            support on SM121 (GB10) and needs fp8 there.
+#   --max-model-len auto     This field is the picker's ceiling, so it is set
+#                            to the real window instead.
+#   VLLM_USE_RUST_FRONTEND   Left out. The recipe sets it for B300; nothing
+#                            says it is tested on aarch64.
+#   Vision                   The encoder needs an R595+ driver (CUDA 13.2).
+#                            nv-spark-01 runs 580.178.04, so this recipe is
+#                            text-only. See --limit-mm-per-prompt.
+
+- id: qwen4-35b-a3b-fp8-mtp
+  name: Qwen4-35B-A3B · FP8 + MTP
+  summary: >-
+    Qwen's FP8 export on vLLM's qwen4 image, with the model's own MTP head
+    drafting 3 tokens. Text only on this node's driver. A hybrid model with a
+    1M-token window and a small KV cache, so long context is cheap.
+  model:
+    # Measured: "Model loading took 36.79 GiB" (39.5 GB) in the startup log.
+    # This is the GPU-resident weights, which is what the fraction prices. The
+    # download is larger - 59.8 GB, measured by the run's own pre-stage -
+    # because it also holds the N-gram table, which the overhead below covers.
+    repo: Qwen/Qwen4-35B-A3B-FP8
+    sizeGB: 39.5
+    measured: true
+  image:
+    # The dedicated image vLLM's recipe names. Qwen4 needs vLLM >= 0.36.0,
+    # which is not released, so no numbered image will run it. The tag moves;
+    # the run that measured this file was build 0.1.dev26393+gf247de72b. Pin a
+    # digest here if a run needs to be reproducible.
+    ref: vllm/vllm-openai:qwen4
+  container: spark-run-qwen4-a3b
+  port: 8000
+  # Measured: 37.41 GiB (40.2 GB) of non-torch, activation and graph memory -
+  # see the header. Most of it is the host-resident N-gram table, which on the
+  # Spark lands inside the fraction. Rounded up to 41.
+  overheadGB: 41
+  # Measured: 17.33 GiB over 1,195,807 tokens. The estimate from config.json
+  # was 15,900 (10 full-attn layers + indexer + MTP layer, x 1.37 padding), so
+  # the padding factor carried over from the Qwen3.6 recipe held up.
+  kvBytesPerToken: 15561
+  kvMeasured: true
+  env:
+    # The first start compiles kernels and can pass vLLM's 600-second
+    # engine-ready limit (a known issue on the recipe page). Raised to the
+    # planner's own 30-minute readiness deadline, so the planner's limit is
+    # the one that applies. The measured boot took about 4 minutes.
+    VLLM_ENGINE_READY_TIMEOUT_S: 1800
+  args:
+    --trust-remote-code: true
+    --enable-prefix-caching: true
+    --enable-chunked-prefill: true
+    # config.json: text_config.max_position_embeddings 1048576. This is the
+    # native window, and it is also the picker's ceiling, as in every recipe
+    # here. The picker's top step is 1,000,000.
+    --max-model-len: 1048576
+    # Starting value only; the panel goes to 64.
+    --max-num-seqs: 2
+    # The overhead above was measured at this value.
+    --max-num-batched-tokens: 16384
+    # fp8, not the recipe's nvfp4: see the header.
+    --kv-cache-dtype: fp8
+    # The recipe's --attention-config.indexer_kv_dtype written as JSON,
+    # because the recipe format only takes plain flag names.
+    --attention-config: '{"indexer_kv_dtype":"fp8"}'
+    # Text only. With every modality at 0, vLLM neither profiles nor loads the
+    # vision encoder, which would fail on this driver anyway.
+    --limit-mm-per-prompt: '{"image":0,"video":0}'
+    --disable-flashinfer-autotune: true
+    # The model's own MTP head, k=3 as vLLM's recipe sets it.
+    # index_share_for_mtp_iteration reuses the QSA indexer's selection across
+    # draft steps instead of recomputing it.
+    --speculative-config: '{"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true}'
+    --enable-auto-tool-choice: true
+    --tool-call-parser: qwen4
+    --reasoning-parser: qwen4
+  notes:
+    - >-
+      Measured on nv-spark-01: 42-50 tok/s on code and 35 tok/s on prose for
+      a single stream, with about 3 tokens per verify step (68% of MTP
+      drafts accepted). A 105K-token prompt prefilled at ~5,400 tok/s.
+    - >-
+      Weights, overhead and KV rate are all read off a real startup log. The
+      overhead is large (40 GB) because the 20 GB N-gram table vLLM keeps in
+      host memory still counts against the fraction on the Spark.
+    - >-
+      Text only. The vision encoder needs an R595+ driver and this node runs
+      580. Remove --limit-mm-per-prompt after a driver upgrade.
+    - >-
+      The image is a moving tag on unreleased vLLM. Expect it to change under
+      you until 0.36.0 ships.
+    - >-
+      Tested: plain chat, reasoning split by the qwen4 parser, a qwen4 tool
+      call, and a needle found in a 105K-token prompt.
+
+# ---------------------------------------------------------------------------
 # Ported from serve-diffusiongemma-26b-a4b.sh.
 #
 # A BLOCK DIFFUSION model, not an autoregressive one: it denoises whole blocks
