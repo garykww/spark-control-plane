@@ -60,6 +60,27 @@ test('a colon in the host is only valid as a bracketed global IPv6 address', () 
   }
 });
 
+test('an IPv4-mapped address is checked as the IPv4 address inside it', () => {
+  assert.equal(normaliseNode({ ...base, host: '[2001:db8::1]' }).host, '[2001:db8::1]');
+  assert.equal(normaliseNode({ ...base, host: '[::1]' }).host, '[::1]');
+  assert.equal(normaliseNode({ ...base, host: '[fc00::1]' }).host, '[fc00::1]');
+  assert.equal(normaliseNode({ ...base, host: '[::ffff:10.0.0.11]' }).host, '[::ffff:10.0.0.11]');
+
+  const rejected = [
+    ['[::ffff:169.254.169.254]', /link-local/],
+    ['[::ffff:a9fe:a9fe]', /link-local/],
+    ['[::ffff:224.0.0.1]', /multicast/],
+  ];
+
+  for (const [host, expected] of rejected) {
+    assert.throws(
+      () => normaliseNode({ ...base, host }),
+      (err) => err instanceof ValidationError && expected.test(err.message),
+      `expected "${host}" to be rejected`,
+    );
+  }
+});
+
 test('normaliseNode requires a name and a valid port', () => {
   assert.throws(() => normaliseNode({ host: '10.0.0.11' }), /name is required/);
   assert.throws(() => normaliseNode({ ...base, sshPort: 0 }), /port between 1 and 65535/);

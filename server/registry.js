@@ -71,11 +71,32 @@ function ipv6Hextets(address) {
   return hextets;
 }
 
+/* ::ffff:0:0/96. The last 32 bits are an IPv4 address written as IPv6. */
+function ipv4MappedOctets(hextets) {
+  if (hextets[0] !== 0 || hextets[1] !== 0 || hextets[2] !== 0 || hextets[3] !== 0) return null;
+  if (hextets[4] !== 0 || hextets[5] !== 0xffff) return null;
+  const hi = hextets[6];
+  const lo = hextets[7];
+  return [hi >> 8, hi & 0xff, lo >> 8, lo & 0xff];
+}
+
+function assertSafeIpv4(octets, value) {
+  if (octets.length !== 4 || octets.some((octet) => octet > 255)) {
+    throw new ValidationError(`invalid IPv4 address: ${value}`);
+  }
+  const [a, b] = octets;
+  if (a === 0) throw new ValidationError('"this network" addresses (0.x.x.x) are not valid targets');
+  if (a === 169 && b === 254) throw new ValidationError('link-local addresses (169.254.x.x) are not valid targets');
+  if (a >= 224) throw new ValidationError('multicast and reserved addresses (224.0.0.0+) are not valid targets');
+  if (octets.every((octet) => octet === 255)) throw new ValidationError('broadcast address is not a valid target');
+}
+
 /*
  * A colon is only valid inside brackets. The bracketed text has to be one
  * IPv6 address. Unspecified, link-local (fe80::/10), and multicast (ff00::/8)
- * are refused. host:port, bare ::1, and an unbracketed IPv4-mapped address
- * are rejected here.
+ * are refused. An IPv4-mapped address is checked again as the IPv4 address
+ * it contains, so [::ffff:169.254.169.254] cannot skip the IPv4 blocklist.
+ * host:port, bare ::1, and an unbracketed IPv4-mapped address are rejected.
  */
 function assertBracketedIpv6(value) {
   if (!(value.startsWith('[') && value.endsWith(']') && value.length > 2)) {
@@ -96,6 +117,8 @@ function assertBracketedIpv6(value) {
   if ((head & 0xff00) === 0xff00) {
     throw new ValidationError('multicast addresses (ff00::/8) are not valid targets');
   }
+  const mapped = ipv4MappedOctets(hextets);
+  if (mapped) assertSafeIpv4(mapped, value);
   return value;
 }
 
@@ -111,13 +134,7 @@ function assertSafeTarget(host) {
 
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
   if (v4) {
-    const octets = v4.slice(1, 5).map(Number);
-    if (octets.some((o) => o > 255)) throw new ValidationError(`invalid IPv4 address: ${value}`);
-    const [a, b] = octets;
-    if (a === 0) throw new ValidationError('"this network" addresses (0.x.x.x) are not valid targets');
-    if (a === 169 && b === 254) throw new ValidationError('link-local addresses (169.254.x.x) are not valid targets');
-    if (a >= 224) throw new ValidationError('multicast and reserved addresses (224.0.0.0+) are not valid targets');
-    if (octets.every((o) => o === 255)) throw new ValidationError('broadcast address is not a valid target');
+    assertSafeIpv4(v4.slice(1, 5).map(Number), value);
     return value;
   }
 
