@@ -10,8 +10,12 @@ const int = (value, fallback) => {
 
 export const config = {
   port: int(process.env.PORT, 5555),
-  /* Loopback by default. Set BIND_HOST=0.0.0.0 (or a LAN IP) to expose on the network. */
+  /* Loopback by default. Set BIND_HOST=0.0.0.0 (or a LAN IP) to expose on the network.
+   * Anything other than 127.0.0.1 or ::1 refuses to start unless API_TOKEN is set. */
   bindHost: process.env.BIND_HOST || '127.0.0.1',
+  /* Empty when unset. When set, /api (except GET /health) and /ws require it.
+   * Never log this value. */
+  apiToken: process.env.API_TOKEN || '',
 
   rootDir: path.resolve(here, '..'),
   configDir: process.env.CONFIG_DIR || path.resolve(here, '..', 'config'),

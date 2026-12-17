@@ -4,10 +4,19 @@ import fs from 'node:fs';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { config } from './config.js';
+import { listenRefusal, websocketAllowed } from './auth.js';
 import { api } from './routes/api.js';
 import { registry, seedLocalNodeIfEmpty } from './registry.js';
 import { monitor } from './monitor.js';
 import { publicRecipes, RECIPES_ERROR } from './recipes.js';
+
+/* A non-loopback bind with no API_TOKEN would expose the unauthenticated API.
+ * Refuse before listen, and before creating config or starting the poll loop. */
+const refusal = listenRefusal(config.bindHost, config.apiToken);
+if (refusal) {
+  fs.writeSync(2, `${refusal}\n`);
+  process.exit(1);
+}
 
 const app = express();
 app.disable('x-powered-by');
@@ -29,7 +38,15 @@ if (fs.existsSync(distDir)) {
 }
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({
+  server,
+  path: '/ws',
+  /* Returning false closes the upgrade socket (ws abortHandshake) and never
+   * emits connection. With no API_TOKEN this accepts every /ws upgrade. */
+  verifyClient({ req }) {
+    return websocketAllowed(req.url, config.apiToken);
+  },
+});
 
 const send = (socket, type, payload) => {
   if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type, payload }));

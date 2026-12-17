@@ -8,11 +8,20 @@ import type {
   TestResult,
   VaultEntry,
 } from './types';
+import { readApiToken } from './apiToken';
+
+function requestHeaders(init?: RequestInit): Headers {
+  const headers = new Headers(init?.headers);
+  if (init?.body && !headers.has('content-type')) headers.set('content-type', 'application/json');
+  const token = readApiToken();
+  if (token) headers.set('authorization', `Bearer ${token}`);
+  return headers;
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
-    headers: init?.body ? { 'content-type': 'application/json' } : undefined,
     ...init,
+    headers: requestHeaders(init),
   });
 
   if (response.status === 204) return undefined as T;

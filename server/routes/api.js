@@ -1,5 +1,6 @@
 import express from 'express';
 import { config } from '../config.js';
+import { enforceApiAuth } from '../auth.js';
 import { registry, normaliseNode, ValidationError } from '../registry.js';
 import { monitor } from '../monitor.js';
 import { createSshRunner } from '../exec/ssh.js';
@@ -23,6 +24,10 @@ import { publicRecipes, recipeById, planRecipe, RECIPES_ERROR } from '../recipes
 import { DGX_SPARK_SPEC } from '../collectors/specs.js';
 
 export const api = express.Router();
+
+/* Runs before every route. GET and HEAD /health stay open for the Docker
+ * healthcheck. A missing or wrong token is 401 and next() is not called. */
+api.use((req, res, next) => enforceApiAuth(req, res, next, config.apiToken));
 
 /* Wraps an async handler so a rejected promise reaches the error middleware. */
 const route = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
