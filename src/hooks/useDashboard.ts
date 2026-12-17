@@ -26,6 +26,8 @@ const SERIES_KEYS = [
   'memoryPercent',
   'networkRx',
   'networkTx',
+  'connectxRx',
+  'connectxTx',
   'llmDecodeRate',
   'llmPrefillRate',
 ] as const;
@@ -40,6 +42,8 @@ const EMPTY_HISTORY = () => ({
   memoryPercent: [],
   networkRx: [],
   networkTx: [],
+  connectxRx: [],
+  connectxTx: [],
   llmDecodeRate: [],
   llmPrefillRate: [],
 });
@@ -153,6 +157,8 @@ function appendHistory(history: HistoryMap, snapshot: Snapshot, limit: number): 
       memoryPercent: node.memory?.percent ?? 0,
       networkRx: sum(node.network, (i) => i.rxRate),
       networkTx: sum(node.network, (i) => i.txRate),
+      connectxRx: sum(node.connectx ?? [], (p) => p.rxRate),
+      connectxTx: sum(node.connectx ?? [], (p) => p.txRate),
       llmDecodeRate: sum(node.llm, (l) => l.decodeRate),
       llmPrefillRate: sum(node.llm, (l) => l.prefillRate),
     };
@@ -169,7 +175,15 @@ function appendHistory(history: HistoryMap, snapshot: Snapshot, limit: number): 
     }
 
     const entry = { ...previous, timestamps: cap([...previous.timestamps, node.collectedAt], limit) };
-    for (const key of SERIES_KEYS) entry[key] = cap([...previous[key], values[key]], limit);
+    for (const key of SERIES_KEYS) {
+      /* A series the server's history predates is padded to the timestamps,
+       * so every series stays aligned with the time axis. */
+      const prior = previous[key] ?? [];
+      const padded = prior.length < previous.timestamps.length
+        ? [...new Array(previous.timestamps.length - prior.length).fill(0), ...prior]
+        : prior;
+      entry[key] = cap([...padded, values[key]], limit);
+    }
     next[node.nodeId] = entry;
   }
 

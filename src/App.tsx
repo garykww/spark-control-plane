@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDashboard } from './hooks/useDashboard';
 import { api } from './lib/api';
-import type { NodeConfig, VaultEntry } from './lib/types';
+import type { NodeConfig, NodeLink, NodeSnapshot, VaultEntry } from './lib/types';
 import { bytesPerSecond, percent, relativeTime, tokensPerSecond } from './lib/format';
 import { Badge, Button, EmptyState, StatTile, StatusDot } from './components/ui';
+import { LinkBridge } from './components/LinkBridge';
+import { LinksPanel } from './components/LinksPanel';
 import { NodeCard } from './components/NodeCard';
 import { NodeDetail } from './components/NodeDetail';
 import { NodeDialog } from './components/NodeDialog';
@@ -97,6 +99,17 @@ export default function App() {
     };
   }, [snapshots]);
 
+  const layout = useMemo(() => overviewLayout(snapshots, snapshot?.links ?? []), [snapshots, snapshot?.links]);
+
+  const card = (node: NodeSnapshot) => (
+    <NodeCard
+      key={node.nodeId}
+      node={node}
+      history={history[node.nodeId]}
+      onOpen={() => setSelected(node.nodeId)}
+    />
+  );
+
   return (
     <div className="min-h-full bg-surface-0">
       <header className="sticky top-0 z-30 border-b border-hairline bg-surface-0/85 backdrop-blur">
@@ -189,15 +202,25 @@ export default function App() {
               <StatTile label="Network" value={bytesPerSecond(fleet.network)} sub="combined rx + tx" />
             </section>
 
+            {layout.otherLinks.length > 0 && <LinksPanel links={layout.otherLinks} onOpen={setSelected} />}
+
             <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
-              {snapshots.map((node) => (
-                <NodeCard
-                  key={node.nodeId}
-                  node={node}
-                  history={history[node.nodeId]}
-                  onOpen={() => setSelected(node.nodeId)}
-                />
-              ))}
+              {layout.items.map((item) =>
+                item.kind === 'pair' ? (
+                  /* Two cabled machines share a row, the cable drawn between
+                     them; side by side from lg up, stacked below that. */
+                  <div
+                    key={item.link.id}
+                    className="grid lg:col-span-2 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
+                  >
+                    {card(item.a)}
+                    <LinkBridge link={item.link} />
+                    {card(item.b)}
+                  </div>
+                ) : (
+                  card(item.node)
+                ),
+              )}
             </div>
           </div>
         ) : active ? (
@@ -263,4 +286,55 @@ function Tab({
       {label}
     </button>
   );
+}
+
+type OverviewItem =
+  | { kind: 'node'; node: NodeSnapshot }
+  | { kind: 'pair'; link: NodeLink; a: NodeSnapshot; b: NodeSnapshot };
+
+/*
+ * Lays the overview out in node order, folding each cabled pair into one item
+ * at the position of its first node. Only a node with exactly one link can be
+ * drawn beside its peer; a node cabled to several (a chain, a switch) keeps its
+ * own card and its links go to the list above the grid instead.
+ */
+function overviewLayout(nodes: NodeSnapshot[], links: NodeLink[]) {
+  const degree = new Map<string, number>();
+  for (const link of links) {
+    for (const id of [link.a.nodeId, link.b.nodeId]) degree.set(id, (degree.get(id) ?? 0) + 1);
+  }
+
+  const byId = new Map(nodes.map((n) => [n.nodeId, n]));
+  const pairOf = new Map<string, NodeLink>();
+  const otherLinks: NodeLink[] = [];
+  for (const link of links) {
+    const drawable =
+      degree.get(link.a.nodeId) === 1 &&
+      degree.get(link.b.nodeId) === 1 &&
+      byId.has(link.a.nodeId) &&
+      byId.has(link.b.nodeId);
+    if (drawable) {
+      pairOf.set(link.a.nodeId, link);
+      pairOf.set(link.b.nodeId, link);
+    } else {
+      otherLinks.push(link);
+    }
+  }
+
+  const items: OverviewItem[] = [];
+  const placed = new Set<string>();
+  for (const node of nodes) {
+    if (placed.has(node.nodeId)) continue;
+    const link = pairOf.get(node.nodeId);
+    if (link) {
+      items.push({ kind: 'pair', link, a: byId.get(link.a.nodeId)!, b: byId.get(link.b.nodeId)! });
+      placed.add(link.a.nodeId);
+      placed.add(link.b.nodeId);
+    } else {
+      items.push({ kind: 'node', node });
+      placed.add(node.nodeId);
+    }
+  }
+
+  return { items, otherLinks };
 }

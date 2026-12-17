@@ -15,6 +15,7 @@ import {
   watts,
 } from '../lib/format';
 import { Badge, Button, Card, CoreGrid, StatTile, StatusDot } from './ui';
+import { ConnectxPanel } from './ConnectxPanel';
 import { ContainersPanel } from './ContainersPanel';
 import { HuggingFacePanel } from './HuggingFacePanel';
 import { RunPlannerPanel } from './RunPlannerPanel';
@@ -267,6 +268,10 @@ export function NodeDetail({
           )}
         </Card>
       </div>
+
+      {node.connectx && node.connectx.length > 0 && (
+        <ConnectxPanel ports={node.connectx} history={history} />
+      )}
 
       {/* Inference servers */}
       {node.llm.length > 0 && (

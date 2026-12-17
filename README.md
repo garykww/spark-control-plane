@@ -15,6 +15,7 @@ Each node gets a summary card on the Overview tab and a full page of its own:
 - **Unified memory** — on GB10 the CPU and GPU share one LPDDR5X pool, and the UI labels it as such instead of pretending there's separate VRAM
 - **CPU** — aggregate and per-core utilisation, load averages
 - **Storage and network** — per-mount capacity, per-interface throughput
+- **ConnectX** — per-port RDMA and IP throughput, utilisation against the negotiated link rate, and congestion/retransmit signals. NCCL over RoCE bypasses the kernel network stack, so this is the only place tensor-parallel traffic between two Sparks shows up
 - **Inference** — auto-detects vLLM, llama.cpp, SGLang, TGI, and Ollama, then tracks decode and prefill throughput, cached prompt tokens, queue depth, KV cache usage, and what the server actually served over the last ten minutes
 - **Containers** — every Docker container on the node, with start, stop, and restart buttons
 - **Model runs** — pick a serving recipe, tune its context and concurrency against the node's free memory, then let the dashboard fetch the weights, get the image, start the container and wait for it to serve
