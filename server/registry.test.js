@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normaliseNode } from './registry.js';
+import { normaliseNode, ValidationError } from './registry.js';
 
 const base = { name: 'spark-01', host: '10.0.0.11' };
 
@@ -33,6 +33,30 @@ test('normaliseNode rejects addresses that should never be polled', () => {
 test('normaliseNode accepts hostnames and ordinary LAN addresses', () => {
   for (const host of ['10.0.0.11', '192.168.1.50', 'spark-01', 'spark-01.local']) {
     assert.equal(normaliseNode({ ...base, host }).host, host);
+  }
+});
+
+test('a colon in the host is only valid as a bracketed global IPv6 address', () => {
+  assert.equal(normaliseNode({ ...base, host: 'spark-01' }).host, 'spark-01');
+  assert.equal(normaliseNode({ ...base, host: '10.0.0.11' }).host, '10.0.0.11');
+  assert.equal(normaliseNode({ ...base, host: '[2001:db8::1]' }).host, '[2001:db8::1]');
+
+  const rejected = [
+    ['spark-01:22', /invalid host/],
+    ['::1', /invalid host/],
+    ['::ffff:192.0.2.1', /invalid host/],
+    ['[::]', /unspecified/],
+    ['[fe80::1]', /link-local/],
+    ['[febf::1]', /link-local/],
+    ['[ff02::1]', /multicast/],
+  ];
+
+  for (const [host, expected] of rejected) {
+    assert.throws(
+      () => normaliseNode({ ...base, host }),
+      (err) => err instanceof ValidationError && expected.test(err.message),
+      `expected "${host}" to be rejected`,
+    );
   }
 });
 

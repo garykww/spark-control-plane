@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { config, paths } from './config.js';
 import { setPassword, deletePassword, hasPassword } from './secrets.js';
@@ -29,6 +30,76 @@ export class ValidationError extends Error {
 }
 
 /*
+ * Expand a plain IPv6 address (no brackets, no zone id) to eight 16-bit groups.
+ * Returns null when the text is not that address: a zone id, a second "::",
+ * or a dotted tail that is not an IPv4 address.
+ */
+function ipv6Hextets(address) {
+  if (address.includes('%')) return null;
+
+  let text = address;
+  const dotted = /^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(address);
+  if (dotted) {
+    const octets = dotted.slice(2).map(Number);
+    if (octets.some((octet) => octet > 255)) return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    text = `${dotted[1]}${hi}:${lo}`;
+  }
+
+  const halves = text.split('::');
+  if (halves.length > 2) return null;
+  const side = (part) => (part === '' ? [] : part.split(':'));
+  let groups;
+  if (halves.length === 2) {
+    const head = side(halves[0]);
+    const tail = side(halves[1]);
+    /* "::" has to stand for at least one group, so the two sides leave a gap. */
+    const missing = 8 - head.length - tail.length;
+    if (missing < 1) return null;
+    groups = [...head, ...Array(missing).fill('0'), ...tail];
+  } else {
+    groups = side(text);
+  }
+  if (groups.length !== 8) return null;
+
+  const hextets = [];
+  for (const group of groups) {
+    if (!/^[0-9a-fA-F]{1,4}$/.test(group)) return null;
+    hextets.push(Number.parseInt(group, 16));
+  }
+  return hextets;
+}
+
+/*
+ * A colon is only valid inside brackets. The bracketed text has to be one
+ * IPv6 address. Unspecified, link-local (fe80::/10), and multicast (ff00::/8)
+ * are refused. host:port, bare ::1, and an unbracketed IPv4-mapped address
+ * are rejected here.
+ */
+function assertBracketedIpv6(value) {
+  if (!(value.startsWith('[') && value.endsWith(']') && value.length > 2)) {
+    throw new ValidationError(`invalid host: ${value}`);
+  }
+  const inner = value.slice(1, -1);
+  const hextets = ipv6Hextets(inner);
+  if (net.isIP(inner) !== 6 || !hextets) throw new ValidationError(`invalid IPv6 address: ${value}`);
+
+  if (hextets.every((part) => part === 0)) {
+    throw new ValidationError('unspecified address (::) is not a valid target');
+  }
+  const head = hextets[0];
+  /* fe80::/10 covers fe80:: through febf::, the first ten bits 1111111010. */
+  if (head >= 0xfe80 && head <= 0xfebf) {
+    throw new ValidationError('link-local addresses (fe80::/10) are not valid targets');
+  }
+  if ((head & 0xff00) === 0xff00) {
+    throw new ValidationError('multicast addresses (ff00::/8) are not valid targets');
+  }
+  return value;
+}
+
+/*
  * Blocks address ranges that should never be a monitoring target, so a typo (or
  * a hostile config POST on a trusted LAN) cannot turn the poll loop into a
  * scanner of broadcast/multicast space.
@@ -50,8 +121,7 @@ function assertSafeTarget(host) {
     return value;
   }
 
-  /* Bracketed IPv6 or a bare hostname. */
-  if (value.includes(':')) return value;
+  if (value.includes(':')) return assertBracketedIpv6(value);
   if (!HOSTNAME_RE.test(value)) throw new ValidationError(`invalid hostname: ${value}`);
   return value;
 }
