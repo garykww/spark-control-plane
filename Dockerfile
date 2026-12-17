@@ -18,8 +18,9 @@ WORKDIR /app
 ENV NODE_ENV=production
 
 # openssh-client drives remote collection; sshpass is only needed for nodes
-# configured with a password instead of a key.
-RUN apk add --no-cache openssh-client sshpass tini
+# configured with a password instead of a key. su-exec drops to node after
+# the entrypoint repairs config ownership.
+RUN apk add --no-cache openssh-client sshpass tini su-exec
 
 COPY package.json package-lock.json* ./
 RUN npm ci --omit=dev && npm cache clean --force
@@ -30,17 +31,22 @@ COPY recipes.yaml ./recipes.yaml
 COPY --from=build /app/dist ./dist
 
 # Node config and encrypted secrets live here; mount a volume to persist them.
-# The process runs as the unprivileged node user that ships with this image,
-# so that user has to own the app tree, including /app/config, at build time.
+# The server runs as the unprivileged node user, so that user owns the app
+# tree at build time. A volume from an older root container is fixed on start.
 RUN mkdir -p /app/config \
  && chown -R node:node /app
+
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod 755 /usr/local/bin/docker-entrypoint.sh \
+ && sh -n /usr/local/bin/docker-entrypoint.sh
 
 EXPOSE 5555
 ENV PORT=5555 BIND_HOST=0.0.0.0
 
-# tini reaps the ssh child processes the collectors spawn.
-USER node
-ENTRYPOINT ["/sbin/tini", "--"]
+# tini reaps the ssh child processes the collectors spawn. The entrypoint
+# starts as root so it can chown /app/config, then execs the server as node.
+USER root
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["node", "server/index.js"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \

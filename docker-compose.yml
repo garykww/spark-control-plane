@@ -10,10 +10,10 @@ services:
     volumes:
       # Node list and encrypted secrets survive a rebuild.
       - ./config:/app/config
-      # Copy the private keys this dashboard should use into
-      # ~/.spark-control-plane/ssh (mode 0600, known_hosts mode 0644).
-      # The server no longer reads ~/.ssh. Mounted read-only onto the
-      # node user's .ssh (/home/node in node:22-alpine).
+      # Create ~/.spark-control-plane/ssh before the first start and own it
+      # (uid 1000, mode 0700). If it is missing, Docker creates it as root.
+      # Private keys mode 0600, known_hosts mode 0644. The server does not
+      # read ~/.ssh. Mounted read-only onto the node user's .ssh.
       - ${HOME}/.spark-control-plane/ssh:/home/node/.ssh:ro
       # Edit recipes without rebuilding; the server re-reads it on restart.
       - ./recipes.yaml:/app/recipes.yaml:ro
