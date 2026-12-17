@@ -62,7 +62,42 @@ export function buildMagicPacket(macAddress) {
   return packet;
 }
 
-export function wakeOnLan(macAddress, broadcastAddress = '255.255.255.255') {
+const DEFAULT_BROADCAST = '255.255.255.255';
+
+function invalidBroadcast(value) {
+  const detail = value == null || value === '' ? 'invalid broadcast address' : `invalid broadcast address: ${value}`;
+  return Object.assign(new Error(detail), { status: 400 });
+}
+
+/*
+ * The address comes from the request body. Missing, null, or '' means the
+ * limited broadcast. Anything else must be a dotted IPv4 address of four
+ * octets in 0–255, with no other characters. A few ranges are refused so the
+ * packet is never aimed at an unspecified, loopback, or link-local address.
+ * This runs before a socket is opened.
+ */
+function broadcastTarget(broadcastAddress) {
+  if (broadcastAddress == null || broadcastAddress === '') return DEFAULT_BROADCAST;
+  if (typeof broadcastAddress !== 'string') throw invalidBroadcast(broadcastAddress);
+
+  const value = broadcastAddress;
+  if (value.trim() === '' || !/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(value)) {
+    throw invalidBroadcast(value);
+  }
+
+  const octets = value.split('.').map((part) => Number(part));
+  if (octets.some((octet) => octet > 255)) throw invalidBroadcast(value);
+
+  const [a, b, c, d] = octets;
+  if (a === 0 && b === 0 && c === 0 && d === 0) throw invalidBroadcast(`${value} is not allowed`);
+  if (a === 127) throw invalidBroadcast(`${value} is not allowed`);
+  if (a === 169 && b === 254) throw invalidBroadcast(`${value} is not allowed`);
+
+  return value;
+}
+
+export function wakeOnLan(macAddress, broadcastAddress = DEFAULT_BROADCAST) {
+  const broadcast = broadcastTarget(broadcastAddress);
   const packet = buildMagicPacket(macAddress);
 
   return new Promise((resolve, reject) => {
@@ -75,10 +110,10 @@ export function wakeOnLan(macAddress, broadcastAddress = '255.255.255.255') {
     socket.once('error', fail);
     socket.bind(() => {
       socket.setBroadcast(true);
-      socket.send(packet, 0, packet.length, 9, broadcastAddress, (err) => {
+      socket.send(packet, 0, packet.length, 9, broadcast, (err) => {
         socket.close();
         if (err) reject(err);
-        else resolve({ ok: true, mac: macAddress, broadcast: broadcastAddress });
+        else resolve({ ok: true, mac: macAddress, broadcast });
       });
     });
   });
