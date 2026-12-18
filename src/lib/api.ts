@@ -72,6 +72,13 @@ export const api = {
   testNode: (input: Partial<NodeInput> & { id?: string }) =>
     request<TestResult>('/nodes/test', { method: 'POST', body: JSON.stringify(input) }),
 
+  /* Records one line the operator has just confirmed. It does not fetch a key. */
+  trustHost: (host: string, port: number, keyLine: string) =>
+    request<{ ok: boolean }>('/nodes/trust-host', {
+      method: 'POST',
+      body: JSON.stringify({ host, port, keyLine }),
+    }),
+
   /* The vault. `value` is write-only in both directions: it is never returned,
    * and every one of these answers with the same public listing so the caller
    * never has to guess what the store now holds. A change applies to the next

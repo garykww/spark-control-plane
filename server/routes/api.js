@@ -3,6 +3,7 @@ import { config } from '../config.js';
 import { registry, normaliseNode, ValidationError } from '../registry.js';
 import { monitor } from '../monitor.js';
 import { createSshRunner } from '../exec/ssh.js';
+import { isHostKeyRejection, scanHostKeys, trustHostKey } from '../known-hosts.js';
 import { createLocalRunner } from '../exec/local.js';
 import { getPassword } from '../secrets.js';
 import { listVault, setSecret, clearSecret } from '../vault.js';
@@ -119,9 +120,11 @@ api.post('/nodes/test', route(async (req, res) => {
     : createSshRunner(candidate, password);
 
   const result = { connection: { ok: false, detail: null }, gpu: { ok: false, detail: null }, llm: [] };
+  let stderr = '';
 
   try {
     const shell = await runner.run('echo spark-ok; nvidia-smi -L 2>/dev/null | head -4', 10000);
+    stderr = shell.stderr ?? '';
     if (shell.stdout.includes('spark-ok')) {
       result.connection = { ok: true, detail: `connected to ${runner.describe()}` };
       const gpuLines = shell.stdout.split('\n').filter((l) => l.startsWith('GPU '));
@@ -138,6 +141,16 @@ api.post('/nodes/test', route(async (req, res) => {
     await runner.close?.();
   }
 
+  /* Show the presented key. The test does not record it; the operator confirms. */
+  if (candidate.connection === 'ssh' && !result.connection.ok && isHostKeyRejection(stderr)) {
+    try {
+      const hostKeys = await scanHostKeys(candidate.host, candidate.sshPort);
+      if (hostKeys.length > 0) result.connection.hostKeys = hostKeys;
+    } catch {
+      /* The connection detail above is what the dialog reports. */
+    }
+  }
+
   for (const entry of candidate.llmPorts ?? []) {
     const probe = await probeLlmEndpoint({ host: candidate.host, port: entry.port, label: entry.label });
     result.llm.push({
@@ -150,6 +163,17 @@ api.post('/nodes/test', route(async (req, res) => {
   }
 
   res.json(result);
+}));
+
+/*
+ * Records one SSH host key. Connections use StrictHostKeyChecking=yes against
+ * config/known_hosts, so a host stays untrusted until this line is written.
+ * A failed connection test does not call this.
+ */
+api.post('/nodes/trust-host', route(async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  trustHostKey(body.host, body.port, body.keyLine);
+  res.json({ ok: true });
 }));
 
 api.post('/nodes/:id/power', route(async (req, res) => {
