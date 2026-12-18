@@ -243,6 +243,29 @@ export function NodeDialog({ node, onClose, onSaved }: Props) {
               {test.llm.map((probe) => (
                 <TestRow key={probe.port} ok={probe.ok} label={`Port ${probe.port}`} detail={probe.detail} />
               ))}
+              {test.connection.hostKeys && test.connection.hostKeys.length > 0 && (
+                <div className="space-y-2 border-t border-hairline pt-2">
+                  <p className="text-[11px] text-ink-muted">
+                    This host key is not recorded. Record it only if this is the machine you meant to reach.
+                  </p>
+                  {test.connection.hostKeys.map((keyLine) => (
+                    <code key={keyLine} className="block break-all text-[10px] text-ink-secondary">
+                      {keyLine}
+                    </code>
+                  ))}
+                  <Button
+                    onClick={() => run('test', async () => {
+                      for (const keyLine of test.connection.hostKeys ?? []) {
+                        await api.trustHost(form.host, form.sshPort, keyLine);
+                      }
+                      setTest(await api.testNode(payload()));
+                    })}
+                    disabled={busy !== null}
+                  >
+                    {busy === 'test' ? 'Recording…' : 'Record these keys'}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 

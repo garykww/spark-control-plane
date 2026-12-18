@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { config, paths } from '../config.js';
-import { ensureKnownHostsFile } from '../known-hosts.js';
+import { ensureKnownHostsFile, seedTrustedHost } from '../known-hosts.js';
 import { exec } from './local.js';
 
 /*
@@ -42,9 +42,9 @@ const socketFor = (nodeId) =>
   path.join(controlDir, `${crypto.createHash('sha256').update(nodeId).digest('hex').slice(0, 8)}.sock`);
 
 /*
- * Host keys are never accepted on first use. Trust is an explicit write to
- * config/known_hosts; an unknown host fails until that line exists. The system
- * known_hosts file is not consulted, so it cannot trust a host this file does not.
+ * Host keys are never accepted on first use. When this host has no line yet,
+ * a matching line is copied from the operator's known_hosts or the system
+ * file. Anything else waits for an explicit write.
  */
 const BASE_OPTIONS = [
   '-o', 'BatchMode=yes',
@@ -72,6 +72,12 @@ export function createSshRunner(node, password) {
   const user = node.sshUser || 'nvidia';
   const host = node.host;
   const port = node.sshPort || 22;
+  try {
+    seedTrustedHost(host, port);
+  } catch {
+    /* An unnamed host, or a known_hosts file we cannot read, adds no key. */
+    ensureKnownHostsFile();
+  }
   const options = [
     ...BASE_OPTIONS,
     ...knownHostsFileOption(),

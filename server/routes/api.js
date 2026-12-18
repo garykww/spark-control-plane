@@ -3,7 +3,7 @@ import { config } from '../config.js';
 import { registry, normaliseNode, ValidationError } from '../registry.js';
 import { monitor } from '../monitor.js';
 import { createSshRunner } from '../exec/ssh.js';
-import { trustHostKey } from '../known-hosts.js';
+import { isHostKeyRejection, scanHostKeys, trustHostKey } from '../known-hosts.js';
 import { createLocalRunner } from '../exec/local.js';
 import { getPassword } from '../secrets.js';
 import { listVault, setSecret, clearSecret } from '../vault.js';
@@ -120,9 +120,11 @@ api.post('/nodes/test', route(async (req, res) => {
     : createSshRunner(candidate, password);
 
   const result = { connection: { ok: false, detail: null }, gpu: { ok: false, detail: null }, llm: [] };
+  let stderr = '';
 
   try {
     const shell = await runner.run('echo spark-ok; nvidia-smi -L 2>/dev/null | head -4', 10000);
+    stderr = shell.stderr ?? '';
     if (shell.stdout.includes('spark-ok')) {
       result.connection = { ok: true, detail: `connected to ${runner.describe()}` };
       const gpuLines = shell.stdout.split('\n').filter((l) => l.startsWith('GPU '));
@@ -137,6 +139,16 @@ api.post('/nodes/test', route(async (req, res) => {
     result.connection = { ok: false, detail: String(err?.message || err) };
   } finally {
     await runner.close?.();
+  }
+
+  /* Show the presented key. The test does not record it; the operator confirms. */
+  if (candidate.connection === 'ssh' && !result.connection.ok && isHostKeyRejection(stderr)) {
+    try {
+      const hostKeys = await scanHostKeys(candidate.host, candidate.sshPort);
+      if (hostKeys.length > 0) result.connection.hostKeys = hostKeys;
+    } catch {
+      /* The connection detail above is what the dialog reports. */
+    }
   }
 
   for (const entry of candidate.llmPorts ?? []) {

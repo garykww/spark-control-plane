@@ -488,7 +488,7 @@ export interface History {
 export type HistoryMap = Record<string, History>;
 
 export interface TestResult {
-  connection: { ok: boolean; detail: string | null };
+  connection: { ok: boolean; detail: string | null; hostKeys?: string[] };
   gpu: { ok: boolean; detail: string | null };
   llm: { port: number; ok: boolean; detail: string | null }[];
 }
