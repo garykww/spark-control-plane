@@ -422,6 +422,18 @@ function normaliseCommand(entry, where) {
   });
 }
 
+/*
+ * `lan` opts an unauthenticated service back onto every interface. Leaving the
+ * field out is loopback, which is what ComfyUI ships as. Anything else is a
+ * mistake rather than a quiet loopback: the launcher still treats a value
+ * other than `lan` as loopback, and this refuses it before a catalogue loads.
+ */
+function normalisePublish(value, where) {
+  if (value === undefined || value === null) return null;
+  if (value === 'lan') return 'lan';
+  throw new RecipeError(`${where} must be "lan" to publish on every interface (got ${value})`);
+}
+
 /* How the run decides the server is actually up. Each engine brings a probe it
  * is known to answer only when it can serve; everything else says where to look
  * and whether to send the key. */
@@ -483,6 +495,7 @@ export function normaliseRecipe(entry, index) {
     env: normaliseEnv(entry.env, `${at}.env`),
     volumes: normaliseVolumes(entry.volumes, `${at}.volumes`),
     readiness: normaliseReadiness(entry.readiness, runtime, `${at}.readiness`),
+    publish: normalisePublish(entry.publish, `${at}.publish`),
     /* Larger shared memory than docker's 64MB default. vLLM asks for it as a
      * size; ComfyUI's launcher shares the host namespace instead. Same goal. */
     ipcHost: entry.ipcHost === true,

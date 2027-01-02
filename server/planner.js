@@ -229,6 +229,26 @@ docker build -t ${ref} "$D/build" >> "$D/log" 2>&1 \\
 }
 
 /*
+ * The address docker publishes the container port on.
+ *
+ * An engine always receives an API key, and that includes SGLang: its readiness
+ * probe sends none because the server exempts its own health routes, while the
+ * server itself is still started with --api-key. The runtime decides this, not
+ * the probe. Keying it off readiness.auth would publish SGLang on loopback.
+ *
+ * A service with no bearer token has nothing in front of the port, so it is
+ * published on 127.0.0.1 unless the recipe sets `publish: lan`. Absent, or any
+ * other value, stays on loopback. The in-container `--host 0.0.0.0` is a
+ * different flag: it is the address the process binds inside the namespace
+ * docker published, and it is left alone.
+ */
+function publishedHost(recipe) {
+  if (isEngine(recipe.runtime)) return '0.0.0.0';
+  if (recipe.readiness.auth === 'bearer') return '0.0.0.0';
+  return recipe.publish === 'lan' ? '0.0.0.0' : '127.0.0.1';
+}
+
+/*
  * The `docker run` the script issues.
  *
  * --entrypoint vllm with `serve` passed as the first argument is deliberate and
@@ -250,7 +270,7 @@ function dockerRunSection(recipe, { port, apiKey, cpuset, tuning }) {
      * shared memory these runtimes move tensors through. */
     recipe.ipcHost ? '--ipc=host' : '--shm-size=32g',
     ...(cpuset ? [`--cpuset-cpus ${sq(cpuset)}`] : []),
-    `-p ${sq(`0.0.0.0:${port}:${recipe.containerPort}`)}`,
+    `-p ${sq(`${publishedHost(recipe)}:${port}:${recipe.containerPort}`)}`,
     ...recipe.env.map((entry) => `-e ${sq(`${entry.key}=${entry.value}`)}`),
     /*
      * Whatever the recipe asked to be bound. Engines want this as much as
