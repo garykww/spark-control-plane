@@ -1,8 +1,10 @@
 import express from 'express';
 import { config } from '../config.js';
+import { enforceApiAuth } from '../auth.js';
 import { registry, normaliseNode, ValidationError } from '../registry.js';
 import { monitor } from '../monitor.js';
 import { createSshRunner } from '../exec/ssh.js';
+import { isHostKeyRejection, scanHostKeys, trustHostKey } from '../known-hosts.js';
 import { createLocalRunner } from '../exec/local.js';
 import { getPassword } from '../secrets.js';
 import { listVault, setSecret, clearSecret } from '../vault.js';
@@ -18,11 +20,16 @@ import {
   reclaim,
 } from '../huggingface.js';
 import { ACTIVE_STATUSES } from '../collectors/huggingface.js';
-import { startRun, cancelRun, stopRun, clearRun } from '../planner.js';
+import { apiKeyForRun } from '../collectors/planner.js';
+import { startRun, presentStartedRun, cancelRun, stopRun, clearRun } from '../planner.js';
 import { publicRecipes, recipeById, planRecipe, RECIPES_ERROR } from '../recipes.js';
 import { DGX_SPARK_SPEC } from '../collectors/specs.js';
 
 export const api = express.Router();
+
+/* Runs before every route. GET and HEAD /health stay open for the Docker
+ * healthcheck. A missing or wrong token is 401 and next() is not called. */
+api.use((req, res, next) => enforceApiAuth(req, res, next, config.apiToken));
 
 /* Wraps an async handler so a rejected promise reaches the error middleware. */
 const route = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -119,9 +126,11 @@ api.post('/nodes/test', route(async (req, res) => {
     : createSshRunner(candidate, password);
 
   const result = { connection: { ok: false, detail: null }, gpu: { ok: false, detail: null }, llm: [] };
+  let stderr = '';
 
   try {
     const shell = await runner.run('echo spark-ok; nvidia-smi -L 2>/dev/null | head -4', 10000);
+    stderr = shell.stderr ?? '';
     if (shell.stdout.includes('spark-ok')) {
       result.connection = { ok: true, detail: `connected to ${runner.describe()}` };
       const gpuLines = shell.stdout.split('\n').filter((l) => l.startsWith('GPU '));
@@ -138,6 +147,16 @@ api.post('/nodes/test', route(async (req, res) => {
     await runner.close?.();
   }
 
+  /* Show the presented key. The test does not record it; the operator confirms. */
+  if (candidate.connection === 'ssh' && !result.connection.ok && isHostKeyRejection(stderr)) {
+    try {
+      const hostKeys = await scanHostKeys(candidate.host, candidate.sshPort);
+      if (hostKeys.length > 0) result.connection.hostKeys = hostKeys;
+    } catch {
+      /* The connection detail above is what the dialog reports. */
+    }
+  }
+
   for (const entry of candidate.llmPorts ?? []) {
     const probe = await probeLlmEndpoint({ host: candidate.host, port: entry.port, label: entry.label });
     result.llm.push({
@@ -150,6 +169,17 @@ api.post('/nodes/test', route(async (req, res) => {
   }
 
   res.json(result);
+}));
+
+/*
+ * Records one SSH host key. Connections use StrictHostKeyChecking=yes against
+ * config/known_hosts, so a host stays untrusted until this line is written.
+ * A failed connection test does not call this.
+ */
+api.post('/nodes/trust-host', route(async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  trustHostKey(body.host, body.port, body.keyLine);
+  res.json({ ok: true });
 }));
 
 api.post('/nodes/:id/power', route(async (req, res) => {
@@ -305,7 +335,24 @@ api.post('/nodes/:id/runs', route(async (req, res) => {
     tuning: plan.tuning,
   });
   monitor.refreshSoon(req.params.id);
-  res.status(201).json(result);
+  res.status(201).json(presentStartedRun(result));
+}));
+
+/*
+ * The only response that still returns a run's full key. Snapshots, websocket
+ * frames and the start-run body carry a preview. The key is read from the
+ * server-side map, not from the run object, so a cloned or rebuilt snapshot
+ * still resolves it.
+ */
+api.get('/nodes/:id/runs/:runId/key', route(async (req, res) => {
+  requireNode(req);
+  const runs = monitor.snapshotFor(req.params.id)?.planner?.runs ?? [];
+  const run = runs.find((entry) => entry.id === req.params.runId);
+  const apiKey = run ? apiKeyForRun(run.id) : null;
+  if (!run || !apiKey) {
+    throw Object.assign(new Error(run ? 'this run has no API key' : 'run not found'), { status: 404 });
+  }
+  res.json({ apiKey });
 }));
 
 /* Stops the sequence wherever it has got to, and removes the container if one

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { HistoryMap, NodeConfig, Recipe, Snapshot } from '../lib/types';
 import { api } from '../lib/api';
+import { readApiToken } from '../lib/apiToken';
 
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'offline';
 
@@ -58,7 +59,7 @@ const sum = <T,>(items: T[], pick: (item: T) => number) =>
  * push interval; those snapshots are appended here so the sparklines keep
  * extending without refetching the whole buffer each tick.
  */
-export function useDashboard(historyLength = 300) {
+export function useDashboard(historyLength = 300, apiToken = readApiToken()) {
   const [state, setState] = useState<DashboardState>({
     connection: 'connecting',
     snapshot: null,
@@ -87,7 +88,8 @@ export function useDashboard(historyLength = 300) {
       if (closedRef.current) return;
 
       const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
-      const socket = new WebSocket(`${protocol}://${location.host}/ws`);
+      const query = apiToken ? `?token=${encodeURIComponent(apiToken)}` : '';
+      const socket = new WebSocket(`${protocol}://${location.host}/ws${query}`);
       socketRef.current = socket;
 
       socket.onopen = () => {
@@ -136,7 +138,7 @@ export function useDashboard(historyLength = 300) {
       window.clearTimeout(reconnectTimer);
       socketRef.current?.close();
     };
-  }, [historyLength]);
+  }, [historyLength, apiToken]);
 
   return { ...state, refreshNodes };
 }

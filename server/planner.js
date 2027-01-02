@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { createRunner } from './exec/index.js';
 import { HF_RESOLVE, HF_DRY_RUN_TOTAL, cacheFolderName } from './collectors/huggingface.js';
-import { RUNS_DIR, RUN_ID_RE } from './collectors/planner.js';
+import { RUNS_DIR, RUN_ID_RE, publicApiKeyFields } from './collectors/planner.js';
 import { ARG_RE, ENGINES, HOST_PATH_RE, isEngine, recipeById, resolveArgs } from './recipes.js';
 import { getSecret } from './vault.js';
 
@@ -492,6 +492,18 @@ export function buildRunMeta({ runId, recipe, port, apiKey, tuning }) {
 export function apiKeyFor(recipe) {
   if (!isEngine(recipe.runtime) && recipe.readiness.auth !== 'bearer') return null;
   return getSecret('VLLM_API_KEY') ?? `sk-${crypto.randomBytes(24).toString('hex')}`;
+}
+
+/*
+ * The JSON body of POST /api/nodes/:id/runs.
+ *
+ * startRun still returns the key to its caller. It was just written into
+ * meta.json and handed to the launcher, but that object must not be sent to
+ * a browser as-is. The response gets the same preview a snapshot will show.
+ */
+export function presentStartedRun(result) {
+  const { apiKey, ...rest } = result;
+  return { ...rest, ...publicApiKeyFields(apiKey) };
 }
 
 export async function startRun(node, { recipeId, port, tuning } = {}) {

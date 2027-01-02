@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDashboard } from './hooks/useDashboard';
 import { api } from './lib/api';
+import { readApiToken, writeApiToken } from './lib/apiToken';
+import { ApiTokenField } from './components/ApiTokenField';
 import type { NodeConfig, NodeLink, NodeSnapshot, VaultEntry } from './lib/types';
 import { bytesPerSecond, percent, relativeTime, tokensPerSecond } from './lib/format';
 import { Badge, Button, EmptyState, StatTile, StatusDot } from './components/ui';
@@ -23,8 +25,9 @@ const CONNECTION_LABEL = {
 } as const;
 
 export default function App() {
+  const [apiToken, setApiToken] = useState(readApiToken);
   const { connection, snapshot, nodes, history, recipes, recipesError, demoMode, refreshNodes } =
-    useDashboard();
+    useDashboard(300, apiToken);
   const [selected, setSelected] = useState<string>('overview');
   const [dialog, setDialog] = useState<{ open: boolean; node: NodeConfig | null }>({ open: false, node: null });
   const [vault, setVault] = useState<VaultEntry[]>([]);
@@ -37,11 +40,11 @@ export default function App() {
     localStorage.setItem(THEME_KEY, theme);
   }, [theme]);
 
-  /* Fetched once rather than pushed with the snapshot: it changes only when
-   * someone edits it here, and it carries no value worth re-sending every tick. */
+  /* Not pushed with the snapshot. Refetch when the API token changes so a
+   * token saved in this browser can read the vault it was locked out of. */
   useEffect(() => {
     api.listVault().then(setVault).catch(() => setVault([]));
-  }, []);
+  }, [apiToken]);
 
   useEffect(() => {
     if (!toast) return;
@@ -145,6 +148,14 @@ export default function App() {
                 </button>
               ))}
             </div>
+
+            <ApiTokenField
+              saved={apiToken}
+              onSave={(token) => {
+                writeApiToken(token);
+                setApiToken(token);
+              }}
+            />
 
             <Button onClick={() => setVaultOpen(true)} title="Secrets used when launching recipes">
               Vault
