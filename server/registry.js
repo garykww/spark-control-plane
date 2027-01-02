@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { config, paths } from './config.js';
 import { setPassword, deletePassword, hasPassword } from './secrets.js';
@@ -29,6 +30,99 @@ export class ValidationError extends Error {
 }
 
 /*
+ * Expand a plain IPv6 address (no brackets, no zone id) to eight 16-bit groups.
+ * Returns null when the text is not that address: a zone id, a second "::",
+ * or a dotted tail that is not an IPv4 address.
+ */
+function ipv6Hextets(address) {
+  if (address.includes('%')) return null;
+
+  let text = address;
+  const dotted = /^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(address);
+  if (dotted) {
+    const octets = dotted.slice(2).map(Number);
+    if (octets.some((octet) => octet > 255)) return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    text = `${dotted[1]}${hi}:${lo}`;
+  }
+
+  const halves = text.split('::');
+  if (halves.length > 2) return null;
+  const side = (part) => (part === '' ? [] : part.split(':'));
+  let groups;
+  if (halves.length === 2) {
+    const head = side(halves[0]);
+    const tail = side(halves[1]);
+    /* "::" has to stand for at least one group, so the two sides leave a gap. */
+    const missing = 8 - head.length - tail.length;
+    if (missing < 1) return null;
+    groups = [...head, ...Array(missing).fill('0'), ...tail];
+  } else {
+    groups = side(text);
+  }
+  if (groups.length !== 8) return null;
+
+  const hextets = [];
+  for (const group of groups) {
+    if (!/^[0-9a-fA-F]{1,4}$/.test(group)) return null;
+    hextets.push(Number.parseInt(group, 16));
+  }
+  return hextets;
+}
+
+/* ::ffff:0:0/96. The last 32 bits are an IPv4 address written as IPv6. */
+function ipv4MappedOctets(hextets) {
+  if (hextets[0] !== 0 || hextets[1] !== 0 || hextets[2] !== 0 || hextets[3] !== 0) return null;
+  if (hextets[4] !== 0 || hextets[5] !== 0xffff) return null;
+  const hi = hextets[6];
+  const lo = hextets[7];
+  return [hi >> 8, hi & 0xff, lo >> 8, lo & 0xff];
+}
+
+function assertSafeIpv4(octets, value) {
+  if (octets.length !== 4 || octets.some((octet) => octet > 255)) {
+    throw new ValidationError(`invalid IPv4 address: ${value}`);
+  }
+  const [a, b] = octets;
+  if (a === 0) throw new ValidationError('"this network" addresses (0.x.x.x) are not valid targets');
+  if (a === 169 && b === 254) throw new ValidationError('link-local addresses (169.254.x.x) are not valid targets');
+  if (a >= 224) throw new ValidationError('multicast and reserved addresses (224.0.0.0+) are not valid targets');
+  if (octets.every((octet) => octet === 255)) throw new ValidationError('broadcast address is not a valid target');
+}
+
+/*
+ * A colon is only valid inside brackets. The bracketed text has to be one
+ * IPv6 address. Unspecified, link-local (fe80::/10), and multicast (ff00::/8)
+ * are refused. An IPv4-mapped address is checked again as the IPv4 address
+ * it contains, so [::ffff:169.254.169.254] cannot skip the IPv4 blocklist.
+ * host:port, bare ::1, and an unbracketed IPv4-mapped address are rejected.
+ */
+function assertBracketedIpv6(value) {
+  if (!(value.startsWith('[') && value.endsWith(']') && value.length > 2)) {
+    throw new ValidationError(`invalid host: ${value}`);
+  }
+  const inner = value.slice(1, -1);
+  const hextets = ipv6Hextets(inner);
+  if (net.isIP(inner) !== 6 || !hextets) throw new ValidationError(`invalid IPv6 address: ${value}`);
+
+  if (hextets.every((part) => part === 0)) {
+    throw new ValidationError('unspecified address (::) is not a valid target');
+  }
+  const head = hextets[0];
+  /* fe80::/10 covers fe80:: through febf::, the first ten bits 1111111010. */
+  if (head >= 0xfe80 && head <= 0xfebf) {
+    throw new ValidationError('link-local addresses (fe80::/10) are not valid targets');
+  }
+  if ((head & 0xff00) === 0xff00) {
+    throw new ValidationError('multicast addresses (ff00::/8) are not valid targets');
+  }
+  const mapped = ipv4MappedOctets(hextets);
+  if (mapped) assertSafeIpv4(mapped, value);
+  return value;
+}
+
+/*
  * Blocks address ranges that should never be a monitoring target, so a typo (or
  * a hostile config POST on a trusted LAN) cannot turn the poll loop into a
  * scanner of broadcast/multicast space.
@@ -40,18 +134,11 @@ function assertSafeTarget(host) {
 
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
   if (v4) {
-    const octets = v4.slice(1, 5).map(Number);
-    if (octets.some((o) => o > 255)) throw new ValidationError(`invalid IPv4 address: ${value}`);
-    const [a, b] = octets;
-    if (a === 0) throw new ValidationError('"this network" addresses (0.x.x.x) are not valid targets');
-    if (a === 169 && b === 254) throw new ValidationError('link-local addresses (169.254.x.x) are not valid targets');
-    if (a >= 224) throw new ValidationError('multicast and reserved addresses (224.0.0.0+) are not valid targets');
-    if (octets.every((o) => o === 255)) throw new ValidationError('broadcast address is not a valid target');
+    assertSafeIpv4(v4.slice(1, 5).map(Number), value);
     return value;
   }
 
-  /* Bracketed IPv6 or a bare hostname. */
-  if (value.includes(':')) return value;
+  if (value.includes(':')) return assertBracketedIpv6(value);
   if (!HOSTNAME_RE.test(value)) throw new ValidationError(`invalid hostname: ${value}`);
   return value;
 }
