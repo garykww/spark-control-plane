@@ -139,9 +139,13 @@ The DGX Spark is arm64, so build on the Spark itself or pass `--platform linux/a
 docker compose up --build -d
 ```
 
-This mounts `./config` for the node list and `~/.ssh` (read-only) for your keys. Edit the `ports` line in `docker-compose.yml` from `127.0.0.1:5555:5555` to `5555:5555` when you want LAN access.
+This mounts `./config` for the node list. The server runs as the `node` user (uid 1000). If that directory, or a file in it, is not writable by that user, the entrypoint gives it to `node` before the server starts. It does not read the files there, and it does not change the SSH mount.
 
-One caveat if you add a node with connection type **This machine**: a container can't see the host's real `/proc`, `/sys`, or GPU. Either monitor the host over SSH like any other node, or run the container with `--pid=host --privileged` and set `HOST_NSENTER=1` so commands re-enter the host namespace.
+Create `~/.spark-control-plane/ssh` and own it before the first start (uid 1000, mode `0700`). If that directory is missing, Docker creates it as root. Copy in the private keys this dashboard should use (mode `0600`, and `known_hosts` mode `0644`). The directory has to be owned by uid 1000: the keys are mode `0600`, and ssh rejects a config file it does not own. Compose mounts that directory read-only. The server no longer reads `~/.ssh` itself.
+
+Edit the `ports` line in `docker-compose.yml` from `127.0.0.1:5555:5555` to `5555:5555` when you want LAN access.
+
+One caveat if you add a node with connection type **This machine**: a container can't see the host's real `/proc`, `/sys`, or GPU. Monitor the host over SSH like any other node. `HOST_NSENTER=1` with a privileged container still needs root, so that path does not work as the `node` user.
 
 ## Configuration
 

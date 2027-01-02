@@ -10,8 +10,11 @@ services:
     volumes:
       # Node list and encrypted secrets survive a rebuild.
       - ./config:/app/config
-      # SSH keys and known_hosts for remote collection.
-      - ~/.ssh:/root/.ssh:ro
+      # Create ~/.spark-control-plane/ssh before the first start and own it
+      # (uid 1000, mode 0700). If it is missing, Docker creates it as root.
+      # Private keys mode 0600, known_hosts mode 0644. The server does not
+      # read ~/.ssh. Mounted read-only onto the node user's .ssh.
+      - ${HOME}/.spark-control-plane/ssh:/home/node/.ssh:ro
       # Edit recipes without rebuilding; the server re-reads it on restart.
       - ./recipes.yaml:/app/recipes.yaml:ro
     environment:
