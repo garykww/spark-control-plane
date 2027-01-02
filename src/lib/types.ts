@@ -381,7 +381,10 @@ export interface Run {
   modelRepoId: string;
   containerName: string;
   port: number | null;
-  apiKey: string | null;
+  /* The token itself stays on the server. This is enough to recognise which
+   * key a run is serving behind; the full value is a separate request. */
+  hasApiKey: boolean;
+  apiKeyPreview: string | null;
   phase: RunPhase | null;
   status: RunStatus;
   totalBytes: number | null;
