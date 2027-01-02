@@ -121,15 +121,17 @@ To monitor the machine the dashboard itself runs on, choose **This machine** as 
 
 ### Reaching it from other machines
 
-By default the server binds to loopback, so only the machine running it can connect. To open it to your LAN:
+By default the server binds to loopback, so only the machine running it can connect. To open it to your LAN, set `API_TOKEN` as well. Any bind other than `127.0.0.1` or `::1` (including `BIND_HOST=0.0.0.0`) is refused when `API_TOKEN` is empty: the process logs one line and exits before it listens.
 
 ```bash
-BIND_HOST=0.0.0.0 npm start
+API_TOKEN=choose-a-long-random-secret BIND_HOST=0.0.0.0 npm start
 ```
 
-An installed copy takes it from its own env file instead: set `BIND_HOST=0.0.0.0` in `~/.spark-control-plane/spark-control-plane.env`, then restart it — `systemctl --user restart spark-control-plane` if it runs as a service, or just start it again if it doesn't.
+The dashboard has a Token field in the header. Save the same value there and this browser keeps it in local storage, then sends `Authorization: Bearer <token>` on `/api` and opens `/ws?token=<token>`. Other clients send those themselves. `GET` and `HEAD /api/health` stay open, so a healthcheck can call them with no token. Leave `API_TOKEN` unset and a loopback server stays open, which is how a local dashboard works today.
 
-> **Warning**: the API has no authentication. It assumes a trusted network, exactly like the SSH keys it uses. Don't expose it to the internet — put it behind Tailscale, a VPN, or an authenticating reverse proxy.
+An installed copy takes it from its own env file instead: set `BIND_HOST=0.0.0.0` and `API_TOKEN` in `~/.spark-control-plane/spark-control-plane.env`, then restart it — `systemctl --user restart spark-control-plane` if it runs as a service, or just start it again if it doesn't.
+
+> **Warning**: with no token the API has no authentication, and that is only allowed on loopback. Don't expose the server to the internet — put it behind Tailscale, a VPN, or an authenticating reverse proxy.
 
 ## Run it with Docker
 
@@ -139,18 +141,19 @@ The DGX Spark is arm64, so build on the Spark itself or pass `--platform linux/a
 docker compose up --build -d
 ```
 
-This mounts `./config` for the node list and `~/.ssh` (read-only) for your keys. Edit the `ports` line in `docker-compose.yml` from `127.0.0.1:5555:5555` to `5555:5555` when you want LAN access.
+This mounts `./config` for the node list and `~/.ssh` (read-only) for your keys. Edit the `ports` line in `docker-compose.yml` from `127.0.0.1:5555:5555` to `5555:5555` when you want LAN access. The process inside the container binds `0.0.0.0`, so set `API_TOKEN` or it exits before listening. Compose reads that variable from the shell or a gitignored `.env` file and does not store a token in the repo. Save the same value in the dashboard Token field; this browser keeps it in local storage and sends it on `/api` and `/ws`. `GET` and `HEAD /api/health` stay open for the image healthcheck.
 
 One caveat if you add a node with connection type **This machine**: a container can't see the host's real `/proc`, `/sys`, or GPU. Either monitor the host over SSH like any other node, or run the container with `--pid=host --privileged` and set `HOST_NSENTER=1` so commands re-enter the host namespace.
 
 ## Configuration
 
-Every setting is an environment variable, and every one is optional. `.env.example` lists them all; these are the ones worth knowing:
+Every setting is an environment variable. On loopback every one is optional; binding anywhere else requires `API_TOKEN`. `.env.example` lists them all; these are the ones worth knowing:
 
 | Variable | Default | What it does |
 |---|---|---|
 | `PORT` | `5555` | HTTP port |
-| `BIND_HOST` | `127.0.0.1` | Set to `0.0.0.0` for LAN access |
+| `BIND_HOST` | `127.0.0.1` | Set to `0.0.0.0` for LAN access. Anything other than `127.0.0.1` or `::1` requires `API_TOKEN`. |
+| `API_TOKEN` | unset | Required off loopback. When set, `/api` expects `Authorization: Bearer <token>` and `/ws` expects `?token=`. The dashboard Token field stores that value in this browser. `GET` and `HEAD /api/health` stay open. |
 | `POLL_INTERVAL_MS` | `2000` | How often each node is polled |
 | `HISTORY_LENGTH` | `300` | Samples kept per metric (300 × 2s = 10 minutes of chart) |
 | `OFFLINE_THRESHOLD` | `3` | Failed polls before a node is shown as offline |
