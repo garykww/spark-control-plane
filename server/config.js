@@ -55,4 +55,6 @@ export const paths = {
   secrets: path.join(config.configDir, 'nodes-secrets.json'),
   vault: path.join(config.configDir, 'vault.json'),
   key: path.join(config.configDir, '.secret-key'),
+  /* Operator-written SSH host keys. Connections do not add keys on their own. */
+  knownHosts: path.join(config.configDir, 'known_hosts'),
 };
